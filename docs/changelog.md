@@ -3,6 +3,13 @@
 The spec version and the library version move together. "Spec" entries change the files; "Library" entries change behaviour only.
 0.6.0 is the first release published to PyPI (alpha). Earlier versions were internal milestones.
 
+## Unreleased
+
+**Web interface**
+- Undo, redo, discard and commit update the page in place instead of reloading it. In the viewer the decoded frames, zoom, pan and timeline window are kept; on the review page the filters and sort order are kept. The same buttons in the Changes drawer now refresh the page behind it.
+- A page changes the layout of the main area only when it has content to show, so the previous page is not shifted while the next one loads.
+- Adding a span by typing frame numbers refreshes the panel before it confirms.
+
 ## 0.6.1 (2026-11)
 
 The format is unchanged (spec 0.6.0); the packages are versioned 0.6.1.

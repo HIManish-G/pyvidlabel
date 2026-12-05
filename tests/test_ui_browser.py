@@ -700,3 +700,108 @@ def test_sample_inspector_page_shows_the_targets_and_moves_between_samples(page)
     pg.click("a:has-text('Inspect what a training sample contains')")
     pg.wait_for_selector("h1:has-text('Sample inspector')")
     assert [e for e in pg.errors if "status of 4" not in e] == []
+
+
+def _draw_box_at(pg, fx0=0.10, fy0=0.10, fx1=0.40, fy1=0.40):
+    at = _ov(pg)
+    pg.keyboard.press("b")
+    pg.mouse.move(*at(fx0, fy0))
+    pg.mouse.down()
+    pg.mouse.move(*at((fx0 + fx1) / 2, (fy0 + fy1) / 2), steps=4)
+    pg.mouse.move(*at(fx1, fy1), steps=4)
+    pg.mouse.up()
+    pg.wait_for_function("document.querySelector('#changes-count').textContent === '1'")
+    pg.wait_for_function("V.rows.some(r => r.pending)")
+
+
+def _watch_main(pg):
+    """Record every class the main area takes, so a page that flashes through the 'unloaded' layout is caught."""
+    pg.evaluate("""() => { window.__keep = V; window.__classes = [];
+      new MutationObserver(() => window.__classes.push(document.querySelector('#main').className))
+        .observe(document.querySelector('#main'), { attributes: true, attributeFilter: ['class'] }); }""")
+
+
+def _viewer_is_untouched(pg):
+    assert pg.evaluate("V === window.__keep"), "the viewer was torn down and rebuilt"
+    assert "" not in pg.evaluate("window.__classes"), "the main area was stripped of its layout class while the page stayed"
+
+
+def test_undo_and_redo_in_the_viewer_refresh_in_place(page):
+    pg, ds, base = page
+    _viewer(pg, base, 52)
+    _draw_box_at(pg)
+    pg.mouse.wheel(0, -300)                                   # zoom the picture a little: a rebuilt viewer would reset it
+    zoom = pg.evaluate("V.zoom")
+    _watch_main(pg)
+    for button in ("#undo-btn", "#redo-btn", "#undo-btn"):
+        pg.click(button)
+        pg.wait_for_function("document.querySelector('#undo-btn').disabled !== document.querySelector('#redo-btn').disabled")
+        pg.wait_for_timeout(150)
+    pg.wait_for_function("!V.rows.some(r => r.pending)")
+    _viewer_is_untouched(pg)
+    assert pg.evaluate("V.zoom") == zoom
+    pg.click("#redo-btn")
+    pg.wait_for_function("V.rows.some(r => r.pending)")
+    _viewer_is_untouched(pg)
+    pg.click("#undo-btn")
+    pg.wait_for_function("!V.rows.some(r => r.pending)")
+    assert pg.errors == []
+
+
+def test_undo_hides_the_selected_panel_of_the_edit_it_removes(page):
+    pg, ds, base = page
+    _viewer(pg, base, 53)
+    _draw_box_at(pg)
+    pg.click("#undo-btn")
+    pg.wait_for_function("!V.rows.some(r => r.pending)")
+    pg.wait_for_timeout(300)
+    assert pg.locator(".annrow.pend").count() == 0
+    assert pg.locator("#main h2:has-text('Selected')").count() == 0
+
+
+def test_the_changes_drawer_buttons_refresh_the_page_behind_it(page):
+    pg, ds, base = page
+    _viewer(pg, base, 54)
+    _draw_box_at(pg)
+    _watch_main(pg)
+    pg.click("#changes-btn")
+    pg.click("#drawer button:has-text('Undo')")
+    pg.wait_for_function("!V.rows.some(r => r.pending)")
+    pg.click("#drawer button:has-text('Redo')")
+    pg.wait_for_function("V.rows.some(r => r.pending)")
+    pg.click("#drawer button:has-text('Discard all')")
+    pg.click(".modal button.primary")
+    pg.wait_for_function("!V.rows.some(r => r.pending)")
+    assert _draft_count(pg) == 0
+    _viewer_is_untouched(pg)
+
+
+def test_committing_keeps_the_viewer_and_shows_the_committed_row(page):
+    pg, ds, base = page
+    _viewer(pg, base, 55)
+    before = ds.annotations("clip", frames=(55, 55), kind="box").num_rows
+    _draw_box_at(pg)
+    _watch_main(pg)
+    _commit(pg, "a box that stays")
+    pg.wait_for_function("V.rows.some(r => r.kind === 'box') && !V.rows.some(r => r.pending)")
+    assert ds.annotations("clip", frames=(55, 55), kind="box").num_rows == before + 1
+    _viewer_is_untouched(pg)
+
+
+def test_undo_on_the_review_page_keeps_its_filters(page):
+    pg, ds, base = page
+    pg.goto(f"{base}/#/review/clip")
+    pg.reload()
+    pg.wait_for_selector("tbody tr")
+    pg.select_option("select[aria-label=Sort]", "conf")
+    rows_before = pg.locator("tbody tr").count()
+    first = pg.inner_text("tbody tr:first-child")
+    pg.click("tbody tr:first-child button:has-text('Approve')")
+    pg.wait_for_function("document.querySelector('#changes-count').textContent !== '0'")
+    pg.click("#undo-btn")
+    pg.wait_for_function("document.querySelector('#changes-count').textContent === '0'")
+    pg.wait_for_timeout(300)
+    assert pg.input_value("select[aria-label=Sort]") == "conf"
+    assert pg.locator("tbody tr").count() == rows_before
+    assert pg.inner_text("tbody tr:first-child") == first
+    assert pg.errors == []

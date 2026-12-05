@@ -2,7 +2,7 @@
 /* vidlabel web interface. Plain JavaScript, no build step, nothing loaded from the internet.
    Pages render into <main>. Every change goes into the author's draft; "Changes" commits it to the dataset. */
 
-const S = { author: "", session: null, info: null, draft: null, jobs: [], page: null };
+const S = { author: "", session: null, info: null, draft: null, jobs: [], page: null, refreshPage: null };   // refreshPage: how the current page updates itself in place after a change to the draft
 const $ = (sel, root = document) => root.querySelector(sel);
 /* replaceChildren that accepts nested arrays, null and plain text, like h() does (the built-in turns an array into "[object HTMLDivElement],..." text) */
 const _replaceChildren = Element.prototype.replaceChildren;
@@ -127,6 +127,11 @@ async function draftOp(path, body, okMsg) {
   await refreshDraft();
   return r;
 }
+/* after the draft changed under the page (undo, redo, discard, commit): update what is on screen in place when the page knows how, else load the page again */
+async function refreshAfterDraft() {
+  if (S.refreshPage) await S.refreshPage();
+  else await render();
+}
 const setStatus = (video_id, ids, status) => draftOp("/api/draft/update", { video_id, ids, values: { status } });
 const setTrackStatus = (video_id, track_id, status, view_id) => draftOp("/api/draft/update-track", { video_id, track_id, view_id, values: { status } });
 
@@ -150,13 +155,13 @@ function renderDrawer() {
   d.append(h("div", { class: "row" }, tag(`${s.added} added`, "ok"), tag(`${s.modified} changed`, "warn"), tag(`${s.deleted} deleted`, "bad"),
     s.videos.length ? h("span", { class: "muted" }, "in " + s.videos.join(", ")) : null));
   d.append(h("div", { class: "row", style: "margin:10px 0" },
-    h("button", { disabled: !st.can_undo, onclick: () => draftOp("/api/draft/undo") }, "Undo"),
-    h("button", { disabled: !st.can_redo, onclick: () => draftOp("/api/draft/redo") }, "Redo"),
-    h("button", { class: "bad", disabled: !st.ops.length, onclick: async () => { if (await confirmBox("Discard all changes?", "This throws away your draft. The dataset is not touched.")) { await draftOp("/api/draft/discard", {}); render(); } } }, "Discard all")));
+    h("button", { disabled: !st.can_undo, onclick: () => draftOp("/api/draft/undo").then(r => r && refreshAfterDraft()) }, "Undo"),
+    h("button", { disabled: !st.can_redo, onclick: () => draftOp("/api/draft/redo").then(r => r && refreshAfterDraft()) }, "Redo"),
+    h("button", { class: "bad", disabled: !st.ops.length, onclick: async () => { if (await confirmBox("Discard all changes?", "This throws away your draft. The dataset is not touched.")) { if (await draftOp("/api/draft/discard", {})) await refreshAfterDraft(); } } }, "Discard all")));
   if (st.ops.length) {
     d.append(h("ul", { class: "ops" }, st.ops.map(o => h("li", { class: o.undone ? "undone" : "" },
       h("span", { class: "t" }, o.label), h("span", { class: "muted" }, o.video_id),
-      h("button", { class: "small", title: "Remove this edit and anything built on it", onclick: async () => { await draftOp("/api/draft/discard", { index: o.index }); render(); } }, "×")))));
+      h("button", { class: "small", title: "Remove this edit and anything built on it", onclick: async () => { if (await draftOp("/api/draft/discard", { index: o.index })) await refreshAfterDraft(); } }, "×")))));
   } else d.append(h("div", { class: "empty" }, "No pending changes."));
   const msg = h("textarea", { rows: 2, "aria-label": "Commit message", placeholder: "Describe what you changed (required), e.g. “rejected the blurry tracks in clip 3”" });
   const note = h("div");
@@ -166,7 +171,7 @@ function renderDrawer() {
     try {
       const r = await POST("/api/draft/commit", { message: msg.value.trim(), reapply });
       toast(`Committed #${r.seq}: ${fmt(r.summary.added)} added, ${fmt(r.summary.modified)} changed, ${fmt(r.summary.deleted)} deleted.`);
-      setDrawer(false); await refreshDraft(); await refreshInfo(); render();
+      setDrawer(false); await refreshDraft(); await refreshInfo(); await refreshAfterDraft();
     } catch (e) {
       if (e.status === 409 && e.data && e.data.conflict) {
         note.replaceChildren(h("div", { class: "notice warn" }, `The dataset changed after you started editing (${e.data.videos.join(", ")}). `,
@@ -262,10 +267,15 @@ async function render() {
   const { parts, q } = parseHash();
   const root = $("#main");
   const mine = ++renderToken;
-  /* a page only touches the screen through this: once the person has moved to another page, a slow page that finishes late changes nothing */
-  const main = { set className(v) { if (mine === renderToken) root.className = v; }, replaceChildren(...k) { if (mine === renderToken) root.replaceChildren(...k); } };
+  /* a page only touches the screen through this: once the person has moved to another page, a slow page that finishes late changes nothing.
+     The layout class and the content change together, when the page has something to show, so the old page is not re-laid-out while the new one loads. */
+  let nextClass = "", swapped = false;
+  const main = {
+    set className(v) { nextClass = v; if (swapped && mine === renderToken) root.className = v; },
+    replaceChildren(...k) { if (mine !== renderToken) return; swapped = true; root.className = nextClass; root.replaceChildren(...k); }
+  };
+  S.refreshPage = null;
   stopViewer();
-  root.className = "";
   paintNav(parts[0]);
   const title = (NAV.find(([k]) => k === parts[0]) || [0, parts[0] === "video" ? "Viewer" : "Overview"])[1];
   document.title = title + " · vidlabel";
@@ -554,6 +564,7 @@ async function pageReview(main, parts, q, alive) {
         }))) : h("div", { class: "empty" }, tracks.length ? "No tracks match these filters." : "This video has no tracked objects" + (view ? " in this view." : ".")));
   };
   const reload = async () => { const r = await GET("/api/tracks", { video_id: vid, view_id: view }); tracks.splice(0, tracks.length, ...r.tracks); paint(); };
+  if (alive()) S.refreshPage = reload;
   main.replaceChildren(h("div", { class: "page" }, h("h1", {}, "Review tracks"),
     h("p", { class: "muted" }, "Approve or reject whole tracks. Nothing is written to the dataset until you commit from ", h("b", {}, "Changes"), "."),
     h("div", { class: "card" }, h("div", { class: "row", style: "margin-bottom:10px" },
@@ -713,8 +724,8 @@ async function boot() {
   $(".skip").addEventListener("click", e => { e.preventDefault(); $("#main").focus(); });       // not a real link: the address bar is the router
   $("#changes-btn").addEventListener("click", toggleDrawer);
   $("#commit-btn").addEventListener("click", () => setDrawer(true));
-  $("#undo-btn").addEventListener("click", () => draftOp("/api/draft/undo").then(() => render()));
-  $("#redo-btn").addEventListener("click", () => draftOp("/api/draft/redo").then(() => render()));
+  $("#undo-btn").addEventListener("click", () => draftOp("/api/draft/undo").then(r => r && refreshAfterDraft()));
+  $("#redo-btn").addEventListener("click", () => draftOp("/api/draft/redo").then(r => r && refreshAfterDraft()));
   $("#jobs-btn").addEventListener("click", showJobs);
   $("#author-btn").addEventListener("click", () => askAuthor(true));
   S.session = await GET("/api/session");
@@ -726,7 +737,7 @@ async function boot() {
 function askAuthor(cancelable) {
   return new Promise(res => {
     const inp = h("input", { type: "text", "aria-label": "Your name", value: S.author, placeholder: "your name", maxlength: 64 });
-    const save = () => { const v = inp.value.trim(); if (!v) { toast("Please enter a name.", true); return false; } S.author = v; try { localStorage.setItem("vl_author", v); } catch (e) { /* private mode */ } $("#author-btn").textContent = "👤 " + v; res(); if (S.session && S.session.has_dataset) refreshDraft().then(render); };
+    const save = () => { const v = inp.value.trim(); if (!v) { toast("Please enter a name.", true); return false; } S.author = v; try { localStorage.setItem("vl_author", v); } catch (e) { /* private mode */ } $("#author-btn").textContent = "👤 " + v; res(); if (S.session && S.session.has_dataset) refreshDraft().then(refreshAfterDraft); };
     modal("Who is editing?", h("div", {}, h("p", { class: "muted" }, "Your name is saved with the changes you commit, and each person keeps their own draft. There are no accounts or passwords."), inp),
       cancelable ? [{ text: "Cancel", cancel: true, run: () => res() }, { text: "Save", primary: true, run: save }] : [{ text: "Continue", primary: true, run: save }]);
     setTimeout(() => inp.focus(), 50);

@@ -105,7 +105,12 @@ async function refreshAnn() {
   await ensureAnn(v.n);
   if (V === v) requestPaint("stage");
 }
-async function show(n) { if (n !== V.n) goto(n); await refreshAnn(); await loadTimelineSoon(); }
+async function show(n) {
+  if (!V) return;
+  if (n !== V.n) goto(n);
+  await Promise.all([refreshAnn(), loadTimelineSoon()]);
+  if (V) requestPaint("all");
+}
 function loadTimelineSoon() { return loadTimeline(); }
 
 const maskKey = (v, r) => `${r.annotation_id}:${r.mask_rev}:${v.view}`;
@@ -297,6 +302,7 @@ async function pageViewer(main, parts, q, alive) {
         boxes_on: true, masks_on: true, maskAlpha: .45, size: [m.width, m.height], fps, found: meta.file_found, zoom: 1, pan: [0, 0], fit: null,
         fs: { map: new Map(), pending: new Map(), bad: new Set(), cid: Math.random().toString(36).slice(2), seq: 0 },
         ann: { chunks: new Map(), waiting: new Map(), gen: 0 }, masks: new Map(), tl: null };
+  S.refreshPage = () => (V ? show(V.n) : undefined);
   const canvas = h("canvas", { width: m.width, height: m.height }), ov = h("canvas", { class: "ov", width: m.width, height: m.height, "aria-label": "Frame: draw and edit annotations here" });
   const layers = h("div", { class: "layers" }, canvas, ov);
   const hudState = h("span", { class: "hud-state" }), hudPos = h("span"), hudZoom = h("span");
@@ -355,8 +361,8 @@ function viewerKey(ev) {
   if (/input|textarea|select/i.test(ev.target.tagName) || (ev.key === " " && ev.target.tagName === "BUTTON")) return;
   if (drawKey(ev)) { ev.preventDefault(); return; }
   const k = ev.key, mod = ev.ctrlKey || ev.metaKey, step = ev.shiftKey ? 10 : 1;
-  if (mod && k.toLowerCase() === "z") draftOp(ev.shiftKey ? "/api/draft/redo" : "/api/draft/undo").then(() => show(V.n));
-  else if (mod && k.toLowerCase() === "y") draftOp("/api/draft/redo").then(() => show(V.n));
+  if (mod && k.toLowerCase() === "z") draftOp(ev.shiftKey ? "/api/draft/redo" : "/api/draft/undo").then(r => r && V && show(V.n));
+  else if (mod && k.toLowerCase() === "y") draftOp("/api/draft/redo").then(r => r && V && show(V.n));
   else if (mod) return;
   else if (k === "ArrowRight") goto(v.n + step); else if (k === "ArrowLeft") goto(v.n - step);
   else if (k === " ") togglePlay(); else if (k === "Home") goto(0); else if (k === "End") goto(v.frames - 1);
