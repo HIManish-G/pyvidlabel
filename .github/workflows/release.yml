@@ -1,5 +1,5 @@
 name: release
-# Publishes both packages to PyPI when a version tag such as v0.6.1 is pushed (or when started by hand from the Actions tab).
+# Publishes both packages to PyPI when a version tag such as v0.7.0 is pushed (or when started by hand from the Actions tab).
 # Uses PyPI trusted publishing, so no API token is stored anywhere. One-time setup on pypi.org, for each of the projects
 # `vidlabel` and `vidlabel-spec` (Manage -> Publishing -> GitHub): owner HIManish-G, repository pyvidlabel,
 # workflow release.yml, environment pypi.

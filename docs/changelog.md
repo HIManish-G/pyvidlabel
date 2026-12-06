@@ -3,7 +3,7 @@
 The spec version and the library version move together. "Spec" entries change the files; "Library" entries change behaviour only.
 0.6.0 is the first release published to PyPI (alpha). Earlier versions were internal milestones.
 
-## Unreleased
+## 0.7.0 (2026-12)
 
 **Spec 0.7.0**
 - Relative video `sources` (relative to the dataset folder), the optional `media/<video_id>/` folder, and optional bundled videos in a release (`compiled/<id>/videos/`). A 0.6 dataset opens unchanged; a 0.6 library cannot resolve a relative source.
