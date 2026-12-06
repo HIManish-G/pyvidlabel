@@ -25,23 +25,55 @@ def validate(ds: Dataset, *, deep: bool = False, ctx: JobContext | None = None) 
 
 def build(ds: Dataset, *, statuses: Sequence[str] | None = None, origins: Sequence[str] | None = None,
           kinds: Sequence[str] | None = None, video_ids: Sequence[str] | None = None, view_ids: Sequence[str | None] | None = None,
-          ctx: JobContext | None = None) -> dict:
+          copy_videos: bool = False, roots: Sequence[str] = (), ctx: JobContext | None = None) -> dict:
     kw: dict[str, Any] = {}
     for k, v in (("statuses", statuses), ("origins", origins), ("kinds", kinds), ("video_ids", video_ids), ("view_ids", view_ids)):
         if v:
             kw[k] = list(v)
     ctx and ctx.progress(None, "validating and compiling")
+    if copy_videos:
+        kw.update(copy_videos=True, roots=list(roots), progress=_copy_progress(ctx, "copying videos into the release"))
     rel, path = ds.build(**kw)
     notes = []
     if "rejected" in kw.get("statuses", ()):
         notes.append("this release includes rejected rows, so 'latest' was not moved to it")
     if rel.n_rows == 0:
         notes.append("the release is empty")
+    if copy_videos:
+        notes.append(f"{len(rel.extra.get('videos_bundled') or [])} video(s) copied into {path / 'videos'}")
     return {"release_id": rel.release_id, "n_rows": rel.n_rows, "path": str(path), "notes": notes}
 
 
+def _copy_progress(ctx: JobContext | None, what: str):
+    """A progress callback for a verified copy: checks for cancellation between chunks and reports how far it is."""
+    if ctx is None:
+        return None
+    def report(done: int, total: int) -> None:
+        ctx.check()
+        ctx.progress(done / total if total else None, f"{what} ({done / 1e6:.0f} of {total / 1e6:.0f} MB)")
+    return report
+
+
+def store_videos(ds: Dataset, video_ids: Sequence[str] | None, mode: str, *, roots: Sequence[str] = (), ctx: JobContext | None = None) -> dict:
+    """Bring videos inside the dataset folder (`Dataset.store_video`), one at a time; a failure on one is reported and does not stop the rest."""
+    ids = list(video_ids) if video_ids else ds.video_ids()
+    done, failed, left = [], [], []
+    for i, vid in enumerate(ids):
+        ctx and ctx.check()
+        ctx and ctx.progress(i / len(ids), f"{'moving' if mode == 'move' else 'copying'} {vid} ({i + 1} of {len(ids)})")
+        try:
+            r = ds.store_video(vid, mode, roots=list(roots), progress=_copy_progress(ctx, f"{'moving' if mode == 'move' else 'copying'} {vid}"))
+        except (OSError, ValueError, KeyError) as e:
+            failed.append({"video_id": vid, "error": str(e)})
+            continue
+        done.append({"video_id": vid, "action": r["action"], "path": r["path"]})
+        if r["left_behind"]:
+            left.append(r["left_behind"])
+    return {"mode": mode, "stored": done, "failed": failed, "left_behind": left}
+
+
 def add_video(ds: Dataset, file: str | Path, *, video_id: str | None = None, hash: bool = True, index: bool = True,
-              ctx: JobContext | None = None) -> dict:
+              store: str | None = None, ctx: JobContext | None = None) -> dict:
     from ..probe import probe_frame_index, probe_video, reconcile_frame_count
     file = Path(file)
     if not file.is_file():
@@ -64,6 +96,14 @@ def add_video(ds: Dataset, file: str | Path, *, video_id: str | None = None, has
     except FileExistsError as e:
         raise FileExistsError(f"{e}; give this one another name") from None
     out = {"video_id": meta.video_id, "width": meta.width, "height": meta.height, "frame_count": meta.frame_count, "notes": notes}
+    if store:
+        try:
+            r = ds.store_video(meta.video_id, store, progress=_copy_progress(ctx, f"{'moving' if store == 'move' else 'copying'} the file"))
+            out["stored"] = r["path"]
+            if r["left_behind"]:
+                notes.append(f"the copy is safe, but the original could not be deleted: {r['left_behind']}")
+        except Exception as e:                     # the video is registered either way; say what did not happen
+            notes.append(f"registered, but the file was not {'moved' if store == 'move' else 'copied'} into the dataset: {e}. Try again from the Videos page.")
     if idx is not None:
         out["keyframe_median"] = idx.interval_stats()["median"]
     return out

@@ -70,6 +70,11 @@ Class indices (the `labels` in a sample) are positions in the vocabulary. A rele
 built, so adding or reordering labels in the dataset later never changes the class indices of a pinned release. Releases made by a
 version that did not save the snapshot fall back to the live vocabulary.
 
+## Carrying the videos
+
+`vidlabel build --copy` also copies the release's videos, with their metadata, into the release folder, so the folder can be used on its
+own. The release id does not change. See [keeping videos with the dataset](storage.md#releases-that-carry-their-videos).
+
 ## Using a release
 
 <!-- doctest -->

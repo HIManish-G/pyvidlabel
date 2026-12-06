@@ -58,7 +58,7 @@ add_video(
 ```
 
 Register a video from a VideoMetadata (or a dict of its fields), e.g. from `probe_video`. The video file itself
-is never copied. Raises FileExistsError if the id exists, unless `exist_ok=True` (which replaces the metadata).
+is not copied or moved; `store_video` does that, if you want the file inside the dataset folder. Raises FileExistsError if the id exists, unless `exist_ok=True` (which replaces the metadata).
 
 `frame_index` (from `probe_frame_index`) is stored next to the metadata; see `set_frame_index`.
 
@@ -196,6 +196,30 @@ stats() -> dict[str, Any]
 
 Counts for `vidlabel info`: totals, and breakdowns by kind, label, origin, status and view, plus one entry per video.
 
+#### `Dataset.store_video`
+
+```python
+store_video(
+    video_id: str,
+    mode: str = 'copy',
+    *,
+    roots: Sequence[str | Path] = (),
+    progress: Callable[[int, int], None] | None = None,
+) -> dict[str, Any]
+```
+
+Put the video file inside the dataset folder, at `media/<video_id>/<file name>`, and record that place (relative to the
+dataset folder, so the dataset can be moved or zipped with its videos).
+
+`mode="copy"` leaves the original where it is and keeps it as a second source. `mode="move"` moves it: on the same file
+system that is a rename; otherwise the file is copied, verified byte for byte, recorded, and only then deleted from its
+old place (if that deletion fails the copy still stands and `left_behind` names the old file).
+
+The file is found through the recorded sources, then by file name under `roots`. If the metadata has a `content_hash`, a file
+that does not match it is refused. Safe to run again: a video that is already inside the dataset returns `action="already"`.
+Returns {video_id, path, mode, action, bytes, left_behind}. Raises FileNotFoundError, FileExistsError (a different file is
+already at the destination), ValueError (hash mismatch) or OSError (no space, copy failed); the dataset is unchanged then.
+
 #### `Dataset.tracks`
 
 ```python
@@ -291,6 +315,9 @@ build(
     view_ids: Sequence[str | None] | None = None,
     row_group_size: int = 20000,
     check: bool = True,
+    copy_videos: bool = False,
+    roots: Sequence[str | Path] = (),
+    progress: Callable[[int, int], None] | None = None,
 ) -> tuple[Release, Path]
 ```
 
@@ -302,6 +329,13 @@ labels are added to the dataset later.
 The release id is the hash of the file's bytes: building an unchanged dataset again gives the same id, so a training run can
 record it and later read exactly the same table. (Annotation ids are random, so re-creating the data gives a new id; share the folder.)
 
+`copy_videos=True` also puts a verified copy of every video the release uses into `<release>/videos/<video_id>/`, with that
+video's metadata (and frame index) beside it, so the release folder can be shared or archived on its own: the annotations
+alongside the videos they describe. The files are listed with their hashes in `release.json`. The release id does not change
+(it depends on the table only). A video whose file cannot be found stops the build before anything is copied; `roots` are
+searched by file name, as in `Dataset.resolve_video_path`. Building again with `copy_videos=True` adds the videos to a release
+that was built without them.
+
 ### `vidlabel.build.Compiled`
 
 ```python
@@ -309,6 +343,10 @@ vidlabel.build.Compiled(path: str | Path)
 ```
 
 Reader for a compiled release. Fast clip lookups use Parquet row-group statistics (the table is sorted).
+
+#### `vidlabel.build.Compiled.bundled_videos` (property)
+
+Ids of the videos whose files are inside this release folder (see `build(copy_videos=True)`); empty if none.
 
 #### `vidlabel.build.Compiled.clip`
 
@@ -345,6 +383,14 @@ row_groups_for(video_id: str, start: int, end: int) -> list[int]
 ```
 
 Indices of the Parquet row groups that can contain annotations of `video_id` overlapping frames [start, end].
+
+#### `vidlabel.build.Compiled.video_path`
+
+```python
+video_path(video_id: str) -> Path | None
+```
+
+The bundled video file of `video_id`, or None when this release does not carry it.
 
 #### `vidlabel.build.Compiled.vocab` (property)
 
@@ -1155,7 +1201,7 @@ Dataset-level index. Lives in manifest.json.
 
 | field | type | default | description |
 |---|---|---|---|
-| `spec_version` | `str` | '0.6.0' |  |
+| `spec_version` | `str` | '0.7.0' |  |
 | `videos` | `list[str]` | empty |  |
 | `views` | `list[str]` | empty |  |
 | `vocab_version` | `str | None` | none |  |

@@ -21,6 +21,7 @@ An honest list of what vidlabel does not do, what has not been verified, and wha
   a dataset from a script gives a new id. Share the folder, including `compiled/` ([releases](releases.md#what-the-id-means)).
 - **One table per video.** Many tiny videos (or images registered as one-frame videos) mean many small files. Millions of rows across
   hundreds of videos work; tens of thousands of videos have not been tried.
+- **Storing videos does not deduplicate.** Two videos with the same content are stored twice; `--copy` of a large collection needs as much free space as the files.
 - **Labels cannot be renamed or deleted** by a command; see [how-to](howto.md#delete-or-relabel).
 - **Single-frame boxes and masks.** A tracked object is one row per frame, linked by `track_id`; interpolation between keyframes is not
   built in.

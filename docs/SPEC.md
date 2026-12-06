@@ -1,12 +1,12 @@
-# vidlabel format, spec 0.6.0
+# vidlabel format, spec 0.7.0
 
 Authoritative definitions: `packages/vidlabel-spec` (pydantic models; `vidlabel schema` prints JSON Schema). This page is the
 normative summary; [concepts](concepts.md) explains the reasons and [design decisions](design-decisions.md) records the choices.
 
 ## Layout
 `manifest.json`, `vocab.json`, `videos/<video_id>/metadata.json`, `videos/<video_id>/annotations.parquet`,
-optional `videos/<video_id>/frame_index.json`,
-`views/<view_id>.json`, optional `compiled/<release_id>/{annotations.parquet,vocab.json,release.json}`, `compiled/LATEST`.
+optional `videos/<video_id>/frame_index.json`, optional `media/<video_id>/<file>` (a stored video file),
+`views/<view_id>.json`, optional `compiled/<release_id>/{annotations.parquet,vocab.json,release.json}`, optional `compiled/<release_id>/videos/<video_id>/{<file>,metadata.json,frame_index.json}`, `compiled/LATEST`.
 IDs match `[A-Za-z0-9._-]+`.
 
 ## Conventions
@@ -16,7 +16,9 @@ IDs match `[A-Za-z0-9._-]+`.
 - **Coordinates** are pixels, origin top-left, in the video's *displayed* orientation (after `rotation`), always in
   full source-video coordinates, even when labelled in a view. `x1`/`y1` are exclusive.
 - **Video identity**: `content_hash` (`sha256:<hex>`) identifies the file; `sources` lists places it has been seen.
-  Paths are hints and can go stale; `Dataset.resolve_video_path` searches given roots by file name.
+  Paths are hints and can go stale; `Dataset.resolve_video_path` searches given roots by file name. A **relative** source
+  is relative to the dataset folder (in a bundled release's metadata, to the release folder) and must not contain `..`;
+  a video stored in the dataset is recorded as `media/<video_id>/<file name>`.
 - **Custom data** goes in `extra` (metadata objects, and a JSON-object string in the annotation table). Use your
   own top-level key (e.g. `extra.mytool`). Core objects reject unknown fields.
 
@@ -82,6 +84,9 @@ bytes include the random `annotation_id`s, so re-creating the data gives a new o
 Each release folder also holds `vocab.json`, a snapshot of the label vocabulary at build time, so class indices derived from
 a pinned release stay fixed when labels are added later. Releases made before this was added fall back to the live vocabulary.
 
+A release may bundle the video files it uses under `videos/<video_id>/` (`vidlabel build --copy`). Bundling does not change the
+`release_id`. `release.json` lists the bundled files with their hashes in `files`, and the video ids in `extra.videos_bundled`.
+
 ## Validation codes
 Returned by `Dataset.validate()` as `Issue(level, code, message)`; errors fail `vidlabel validate` and block `build`.
 
@@ -123,6 +128,9 @@ Each video has its own annotation file, so people working on different videos ne
 (temp file + rename) but not locked: one writer per video at a time. Ids are random 63-bit integers.
 
 ## Versions
+- **0.7.0.** Adds relative `sources` (relative to the dataset folder), the optional `media/<video_id>/` folder for stored videos, and
+  optional bundled videos in a release (`compiled/<id>/videos/`). A 0.6 dataset opens unchanged. A 0.6 *library* does not understand a
+  relative source and would treat it as a path relative to the working directory.
 - **0.6.0.** Adds the optional `frame_ranges` to views (several time windows in one view; `frame_range` still works) and the
   error `mask_frame_size` (a mask encoded for another frame size than the video, read from the mask header without decoding;
   `--deep` still decodes everything). A 0.5 dataset opens unchanged. A 0.5 *library* cannot read a view that uses `frame_ranges`.

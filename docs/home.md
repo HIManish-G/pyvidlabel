@@ -4,7 +4,7 @@ An open, directory-based format and Python library for **video annotation data**
 tracks and labels in one annotation table, with views for crops, releases you can pin, and loaders for training. It sits between your
 labelling tools and your training code.
 
-> **Status:** version 0.6.1, format version 0.6.0, alpha, published on PyPI (`pip install vidlabel`). The test suite passes in CI on
+> **Status:** version 0.6.1, format version 0.7.0, alpha, published on PyPI (`pip install vidlabel`). The test suite passes in CI on
 > Linux, Windows and macOS ([limitations](limitations.md)).
 
 ## The idea in one minute
@@ -29,6 +29,7 @@ labelling tools and your training code.
 | store masks | [Masks](masks.md) |
 | fix a validation error | [Validation](validation.md) |
 | pin the data a run used | [Releases](releases.md) |
+| keep the video files inside the dataset | [Storing videos](storage.md) |
 | train with PyTorch, and read video fast | [Training](training.md), [Performance](performance.md) |
 | bring in annotations from another tool | [Writing a converter](converters.md) |
 | look up a command or function | [Command line](cli.md), [Python API](python-api.md) |

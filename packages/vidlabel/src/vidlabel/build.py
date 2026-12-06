@@ -3,15 +3,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence
 
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
-from vidlabel_spec import SPEC_VERSION, Release, Vocab
+from vidlabel_spec import SPEC_VERSION, Release, VideoMetadata, VideoSource, Vocab
 
 from ._arrow import ARROW_SCHEMA, ROW_GROUP_SIZE, write_parquet
 from .dataset import Dataset
@@ -30,7 +31,9 @@ def _sha256(path: Path) -> str:
 
 def build(ds: Dataset, *, statuses: Sequence[str] = ("unreviewed", "approved"), origins: Sequence[str] | None = None,
           kinds: Sequence[str] | None = None, video_ids: Sequence[str] | None = None,
-          view_ids: Sequence[str | None] | None = None, row_group_size: int = ROW_GROUP_SIZE, check: bool = True) -> tuple[Release, Path]:
+          view_ids: Sequence[str | None] | None = None, row_group_size: int = ROW_GROUP_SIZE, check: bool = True,
+          copy_videos: bool = False, roots: Sequence[str | Path] = (),
+          progress: Callable[[int, int], None] | None = None) -> tuple[Release, Path]:
     """Write compiled/<release_id>/{annotations.parquet, vocab.json, release.json}. Rejected annotations are excluded by default.
 
     vocab.json is a snapshot of the label vocabulary, so class indices derived from a pinned release cannot change when
@@ -38,17 +41,25 @@ def build(ds: Dataset, *, statuses: Sequence[str] = ("unreviewed", "approved"), 
 
     The release id is the hash of the file's bytes: building an unchanged dataset again gives the same id, so a training run can
     record it and later read exactly the same table. (Annotation ids are random, so re-creating the data gives a new id; share the folder.)
+
+    `copy_videos=True` also puts a verified copy of every video the release uses into `<release>/videos/<video_id>/`, with that
+    video's metadata (and frame index) beside it, so the release folder can be shared or archived on its own: the annotations
+    alongside the videos they describe. The files are listed with their hashes in `release.json`. The release id does not change
+    (it depends on the table only). A video whose file cannot be found stops the build before anything is copied; `roots` are
+    searched by file name, as in `Dataset.resolve_video_path`. Building again with `copy_videos=True` adds the videos to a release
+    that was built without them.
     """
     if check:
         bad = errors(ds.validate())
         if bad:
             raise ValidationError(bad)
     ids = sorted(video_ids) if video_ids else sorted(ds.manifest.videos)
-    parts = []
+    parts, used = [], []
     for vid in ids:
         t = ds.annotations(vid, kind=kinds, origin=origins, status=list(statuses), view_id=view_ids)
         if t.num_rows:
             parts.append(t.sort_by(SORT_KEYS))
+            used.append(vid)
     table = pa.concat_tables(parts) if parts else ARROW_SCHEMA.empty_table()
     out_root = ds.path / "compiled"
     out_root.mkdir(exist_ok=True)
@@ -77,9 +88,57 @@ def build(ds: Dataset, *, statuses: Sequence[str] = ("unreviewed", "approved"), 
         (final / "release.json").write_text(release.model_dump_json(indent=2), encoding="utf-8")
     else:
         release = Release.model_validate_json((final / "release.json").read_text(encoding="utf-8"))
+    if copy_videos:
+        release = bundle_videos(ds, final, release, used, roots=roots, progress=progress)
     if "rejected" not in statuses:      # a release with rejected rows is for inspection: it must not become what "latest" means
         (out_root / "LATEST").write_text(release_id + "\n", encoding="utf-8")
     return release, final
+
+
+def _write_atomic(path: Path, text: str) -> str:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def bundle_videos(ds: Dataset, release_dir: Path, release: Release, video_ids: Sequence[str], *, roots: Sequence[str | Path] = (),
+                  progress: Callable[[int, int], None] | None = None) -> Release:
+    """Copy the videos into `release_dir/videos/<id>/` (verified), write their metadata beside them, and record everything with its
+    hash in `release.json`. Returns the updated Release. See `build(copy_videos=True)`."""
+    from .storage import copy_verified, sha256_file
+    found, missing = {}, []
+    for vid in video_ids:
+        p = ds.resolve_video_path(vid, roots)
+        if p is None:
+            missing.append(vid)
+        else:
+            found[vid] = p
+    if missing:
+        raise FileNotFoundError(f"cannot copy the videos into the release: no file found for {missing}; "
+                                "pass roots=[...] to search for them by name (nothing was copied)")
+    files: dict[str, str] = {}
+    for vid, src in found.items():
+        meta = ds.video(vid)
+        d = release_dir / "videos" / vid
+        dest = d / src.name
+        rel = f"videos/{vid}/{src.name}"
+        if dest.exists():
+            digest = sha256_file(dest)
+            if meta.content_hash and digest != meta.content_hash:
+                raise FileExistsError(f"{dest} exists and does not match video '{vid}'; remove it and build again")
+        else:
+            digest = copy_verified(src, dest, expected=meta.content_hash, progress=progress)
+        files[rel] = digest
+        bundled = meta.model_copy(update={"sources": [VideoSource(uri=rel)]})
+        files[f"videos/{vid}/metadata.json"] = _write_atomic(d / "metadata.json", bundled.model_dump_json(indent=2, exclude_none=True))
+        fi = ds.frame_index(vid)
+        if fi is not None:
+            files[f"videos/{vid}/frame_index.json"] = _write_atomic(d / "frame_index.json", fi.model_dump_json(exclude_none=True))
+    done = sorted(set(release.extra.get("videos_bundled") or []) | set(found))
+    release = release.model_copy(update={"files": {**release.files, **files}, "extra": {**release.extra, "videos_bundled": done}})
+    _write_atomic(release_dir / "release.json", release.model_dump_json(indent=2))
+    return release
 
 
 class Compiled:
@@ -106,6 +165,19 @@ class Compiled:
 
     def __len__(self) -> int:
         return self.release.n_rows
+
+    @property
+    def bundled_videos(self) -> list[str]:
+        """Ids of the videos whose files are inside this release folder (see `build(copy_videos=True)`); empty if none."""
+        return list(self.release.extra.get("videos_bundled") or [])
+
+    def video_path(self, video_id: str) -> Path | None:
+        """The bundled video file of `video_id`, or None when this release does not carry it."""
+        if video_id not in self.bundled_videos:
+            return None
+        meta = VideoMetadata.model_validate_json((self.path / "videos" / video_id / "metadata.json").read_text(encoding="utf-8"))
+        p = self.path / meta.sources[0].uri
+        return p if p.exists() else None
 
     @property
     def release_id(self) -> str:

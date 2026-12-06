@@ -4,7 +4,7 @@ An open, directory-based format and Python library for **video annotation data**
 boxes, masks, tracks and labels, all in one annotation table. It is meant to be the thing that sits between your
 labelling tools and your training code.
 
-> **Status:** version 0.6.1, format version 0.6.0, alpha, published on PyPI (`pip install vidlabel`). The test suite passes in CI on Linux, Windows and macOS; see
+> **Status:** version 0.6.1, format version 0.7.0, alpha, published on PyPI (`pip install vidlabel`). The test suite passes in CI on Linux, Windows and macOS; see
 > [what is and is not verified](#what-is-and-is-not-verified).
 
 ## The idea in one minute
@@ -75,6 +75,7 @@ print(release.release_id, release.n_rows)
 | do one specific task | [How-to recipes](howto.md) |
 | fix a validation error | [Validation](validation.md) |
 | pin the data a training run used | [Releases](releases.md) |
+| keep the video files inside the dataset, or in a release | [Storing videos](storage.md) |
 | see how the pieces fit, speed numbers, safety, and what is unverified | [Architecture](architecture.md), [Performance](performance.md), [Security](security.md), [Limitations](limitations.md), [Compatibility](compatibility.md) |
 | look up a term | [Glossary](glossary.md) |
 | change vidlabel | [Development](development.md), [Changelog](changelog.md) |

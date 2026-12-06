@@ -5,6 +5,14 @@ The spec version and the library version move together. "Spec" entries change th
 
 ## Unreleased
 
+**Spec 0.7.0**
+- Relative video `sources` (relative to the dataset folder), the optional `media/<video_id>/` folder, and optional bundled videos in a release (`compiled/<id>/videos/`). A 0.6 dataset opens unchanged; a 0.6 library cannot resolve a relative source.
+
+**Library**
+- `add-video --copy|--move` and the new `collect` command keep video files inside the dataset, with verified copies, hash checks, disk-space checks and no overwriting. Nothing is copied unless asked.
+- `build --copy` bundles the videos a release uses into the release folder without changing its id; `Compiled.bundled_videos` and `Compiled.video_path()`.
+- Web interface: file storage choice when adding a video, a *Keep the videos inside the dataset* card, and a release option to include the videos.
+
 **Web interface**
 - Undo, redo, discard and commit update the page in place instead of reloading it. In the viewer the decoded frames, zoom, pan and timeline window are kept; on the review page the filters and sort order are kept. The same buttons in the Changes drawer now refresh the page behind it.
 - A page changes the layout of the main area only when it has content to show, so the previous page is not shifted while the next one loads.

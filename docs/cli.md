@@ -64,11 +64,13 @@ vidlabel build path [options]
 | option | default | what it does |
 |---|---|---|
 | `--include-rejected` / `--no-include-rejected` | off | Also put rejected annotations in the release. |
+| `--copy` | off | Also copy the release's videos into the release folder (compiled/<id>/videos/), verified, so the folder can be shared on its own. |
+| `--root` | none | Folder(s) to search for the videos by file name (with --copy). |
 | `--json` | off | Print one JSON document instead of text (for programs and agents). |
 
 ## `add-video`
 
-Probe a video file with ffprobe and register it, with its frame index.
+Probe a video file with ffprobe and register it, with its frame index. By default the file stays where it is.
 
 ```
 vidlabel add-video path video_file [options]
@@ -84,6 +86,27 @@ vidlabel add-video path video_file [options]
 | `--video-id` | none | Id to register it under. Default: the file name without extension. |
 | `--no-hash` | off | Skip hashing the file (faster, weaker identity). |
 | `--no-index` | off | Skip the frame index (timestamps and keyframes; see `vidlabel index`). |
+| `--copy` | off | Also copy the file into the dataset folder (media/<id>/); the original stays. |
+| `--move` | off | Also move the file into the dataset folder (media/<id>/); the original is removed after a verified copy. |
+
+## `collect`
+
+Bring registered videos inside the dataset folder, so the data is stored alongside the annotations. Safe to run again.
+
+```
+vidlabel collect path video_ids... [options]
+```
+
+| argument | |
+|---|---|
+| `path` | required |
+| `video_ids` | optional |
+
+| option | default | what it does |
+|---|---|---|
+| `--copy` | off | Copy the files into the dataset folder (media/<id>/); the originals stay. |
+| `--move` | off | Move the files into the dataset folder (media/<id>/); each original is removed after a verified copy. |
+| `--root` | none | Folder(s) to search for the videos by file name. |
 
 ## `index`
 

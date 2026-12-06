@@ -108,14 +108,20 @@ def validate(path: Path, deep: bool = typer.Option(False, help="Also decode ever
 
 
 @_command()
-def build(path: Path, include_rejected: bool = typer.Option(False, help="Also put rejected annotations in the release."), json_out: bool = JSON_OPT):
+def build(path: Path, include_rejected: bool = typer.Option(False, help="Also put rejected annotations in the release."),
+          copy: bool = typer.Option(False, "--copy", help="Also copy the release's videos into the release folder (compiled/<id>/videos/), verified, so the folder can be shared on its own."),
+          root: list[Path] = typer.Option([], help="Folder(s) to search for the videos by file name (with --copy)."),
+          json_out: bool = JSON_OPT):
     """Compile the sorted training table; prints the release id to pin."""
     statuses = ("unreviewed", "approved", "rejected") if include_rejected else ("unreviewed", "approved")
-    rel, out = Dataset.open(path).build(statuses=statuses)
+    rel, out = Dataset.open(path).build(statuses=statuses, copy_videos=copy, roots=root)
     if json_out:
         return _emit({"release_id": rel.release_id, "rows": rel.n_rows, "videos": rel.n_videos, "path": str(out),
-                      "includes_rejected": include_rejected, "empty": rel.n_rows == 0})
+                      "includes_rejected": include_rejected, "empty": rel.n_rows == 0,
+                      "videos_bundled": rel.extra.get("videos_bundled") or []})
     typer.echo(f"{rel.release_id}  rows={rel.n_rows} videos={rel.n_videos}  {out}")
+    if copy:
+        typer.echo(f"copied {len(rel.extra.get('videos_bundled') or [])} video(s) into {out / 'videos'}")
     if include_rejected:
         typer.echo("[note] this release includes rejected rows, so 'latest' was not moved to it; refer to it by its id.")
     if rel.n_rows == 0:
@@ -126,8 +132,12 @@ def build(path: Path, include_rejected: bool = typer.Option(False, help="Also pu
 def add_video(path: Path, video_file: Path,
               video_id: Optional[str] = typer.Option(None, help="Id to register it under. Default: the file name without extension."),
               no_hash: bool = typer.Option(False, "--no-hash", help="Skip hashing the file (faster, weaker identity)."),
-              no_index: bool = typer.Option(False, "--no-index", help="Skip the frame index (timestamps and keyframes; see `vidlabel index`).")):
-    """Probe a video file with ffprobe and register it, with its frame index."""
+              no_index: bool = typer.Option(False, "--no-index", help="Skip the frame index (timestamps and keyframes; see `vidlabel index`)."),
+              copy: bool = typer.Option(False, "--copy", help="Also copy the file into the dataset folder (media/<id>/); the original stays."),
+              move: bool = typer.Option(False, "--move", help="Also move the file into the dataset folder (media/<id>/); the original is removed after a verified copy.")):
+    """Probe a video file with ffprobe and register it, with its frame index. By default the file stays where it is."""
+    if copy and move:
+        raise typer.BadParameter("use --copy or --move, not both", param_hint="--copy / --move")
     from .probe import probe_frame_index, probe_video, reconcile_frame_count
     meta, index = probe_video(video_file, video_id, hash=not no_hash), None
     if not no_index:
@@ -147,6 +157,44 @@ def add_video(path: Path, video_file: Path,
         raise FileExistsError(f"{e}; give this one another name with --video-id") from None
     typer.echo(f"added {meta.video_id}: {meta.width}x{meta.height}, {meta.frame_count} frames"
                + (f", keyframe every {index.interval_stats()['median']} frames" if index else ""))
+    if copy or move:
+        try:
+            r = ds.store_video(meta.video_id, "move" if move else "copy")
+        except Exception as e:
+            raise RuntimeError(f"registered '{meta.video_id}', but could not {'move' if move else 'copy'} the file into the dataset: {e}. "
+                               f"Try again with `vidlabel collect {path} {meta.video_id} --{'move' if move else 'copy'}`.") from None
+        _report_stored(r)
+
+
+def _report_stored(r: dict) -> None:
+    verb = {"copied": "copied to", "moved": "moved to", "reused": "recorded (already copied) at", "already": "already inside the dataset at"}[r["action"]]
+    typer.echo(f"{r['video_id']}: {verb} {r['path']}")
+    if r["left_behind"]:
+        typer.echo(f"[note] the copy is safe, but the original could not be deleted: {r['left_behind']}")
+
+
+@_command()
+def collect(path: Path, video_ids: list[str] = typer.Argument(None, help="Videos to bring in. Default: all."),
+            copy: bool = typer.Option(False, "--copy", help="Copy the files into the dataset folder (media/<id>/); the originals stay."),
+            move: bool = typer.Option(False, "--move", help="Move the files into the dataset folder (media/<id>/); each original is removed after a verified copy."),
+            root: list[Path] = typer.Option([], help="Folder(s) to search for the videos by file name.")):
+    """Bring registered videos inside the dataset folder, so the data is stored alongside the annotations. Safe to run again."""
+    if copy == move:
+        raise typer.BadParameter("choose exactly one of --copy or --move", param_hint="--copy / --move")
+    ds = Dataset.open(path)
+    ids = list(video_ids) if video_ids else ds.video_ids()
+    unknown = [v for v in ids if v not in ds.video_ids()]
+    if unknown:
+        raise KeyError(f"no video {unknown[0]!r} in this dataset (videos: {ds.video_ids()[:20]})")
+    failed = 0
+    for vid in ids:
+        try:
+            _report_stored(ds.store_video(vid, "move" if move else "copy", roots=root))
+        except (OSError, ValueError, KeyError) as e:
+            failed += 1
+            typer.echo(f"{vid}: FAILED, left as it was: {e}", err=True)
+    if failed:
+        raise typer.Exit(1)
 
 
 @_command("index")

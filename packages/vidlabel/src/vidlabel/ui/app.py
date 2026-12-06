@@ -305,6 +305,8 @@ def videos(state: UIState, ctx: Ctx):
                      "frame_count": m.frame_count, "fps": m.fps.value,
                      "codec": m.codec, "has_index": idx is not None, "has_hash": bool(m.content_hash),
                      "sources": [s.uri for s in m.sources], "is_vfr": m.is_vfr})
+        p = ds.resolve_video_path(v, state.video_roots)
+        rows[-1]["in_dataset"] = p is not None and ds.path.resolve() in p.resolve().parents
     return out({"videos": rows})
 
 
@@ -873,15 +875,48 @@ def job_validate(state: UIState, ctx: Ctx):
 def job_build(state: UIState, ctx: Ctx):
     ds = state.dataset()
     kw = {k: ctx.get(k) for k in ("statuses", "origins", "kinds", "video_ids", "view_ids")}
-    return out(_job(state, "build", "Build a release", lambda c: ops.build(ds, ctx=c, **kw), writes=True))
+    copy = bool(ctx.get("copy_videos", False))
+    roots = _roots(state, ctx) if copy else []
+    if copy:
+        _check_media_sources(state, ds, ctx.get("video_ids"), roots)
+    return out(_job(state, "build", "Build a release" + (" with its videos" if copy else ""),
+                    lambda c: ops.build(ds, ctx=c, copy_videos=copy, roots=roots, **kw), writes=True))
 
 
 @route("POST", "/api/jobs/add-video", covers=("add-video", "Dataset.add_video"))
 def job_add_video(state: UIState, ctx: Ctx):
     ds = state.dataset()
     file = _fs_check(state, Path(ctx.need("path")))
-    kw = {"video_id": ctx.get("video_id") or None, "hash": bool(ctx.get("hash", True)), "index": bool(ctx.get("index", True))}
+    store = ctx.get("store") or None
+    if store not in (None, "copy", "move"):
+        raise ValueError("store must be 'copy' or 'move'")
+    kw = {"video_id": ctx.get("video_id") or None, "hash": bool(ctx.get("hash", True)), "index": bool(ctx.get("index", True)), "store": store}
     return out(_job(state, "add-video", f"Add {file.name}", lambda c: ops.add_video(ds, file, ctx=c, **kw), writes=True))
+
+
+def _check_media_sources(state: UIState, ds, video_ids, roots) -> None:
+    """Files the server copies or moves must lie where this server may use files: the same rule as a path typed into the page.
+    Refuses before anything is touched."""
+    for vid in (video_ids or ds.video_ids()):
+        p = ds.resolve_video_path(vid, [Path(r) for r in roots])
+        if p is not None:
+            _fs_check(state, p)
+
+
+@route("POST", "/api/jobs/collect", covers=("collect", "Dataset.store_video"))
+def job_collect(state: UIState, ctx: Ctx):
+    ds = state.dataset()
+    mode = ctx.need("mode")
+    if mode not in ("copy", "move"):
+        raise ValueError("mode must be 'copy' or 'move'")
+    ids = ctx.get("video_ids") or None
+    unknown = [v for v in (ids or []) if v not in ds.video_ids()]
+    if unknown:
+        raise KeyError(f"no video {unknown[0]!r} in this dataset")
+    roots = _roots(state, ctx)
+    _check_media_sources(state, ds, ids, roots)
+    return out(_job(state, "collect", ("Move" if mode == "move" else "Copy") + " videos into the dataset",
+                    lambda c: ops.store_videos(ds, ids, mode, roots=roots, ctx=c), writes=True))
 
 
 @route("POST", "/api/jobs/index", covers=("index", "Dataset.set_frame_index"))

@@ -651,3 +651,70 @@ def test_sample_inspector_gives_objects_boxes_in_pixels_masks_and_neighbours(env
     assert c.get("/api/sample", params={**base, "frame": 5, "video_id": "nope"}).status_code in (400, 404)
     assert c.get("/api/sample", params={**base, "frame": 5, "box_format": "zzz"}).status_code == 400
     assert c.get("/api/sample", params={**base, "frame": 5, "release": "r-does-not-exist"}).status_code in (400, 404)
+
+
+# ---------------------------------------------------------------- storing videos in the dataset
+def _registered_file(ds, tmp_path, name="raw.bin", video_id="raw"):
+    f = tmp_path / "footage" / name
+    f.parent.mkdir(exist_ok=True)
+    f.write_bytes(b"not a real video but bytes are bytes" * 50)
+    ds.add_video({"video_id": video_id, "frame_count": 10, "fps": {"num": 25, "den": 1}, "width": 32, "height": 24,
+                  "sources": [{"uri": str(f)}]})
+    return f
+
+
+def test_collect_job_copies_and_reports_in_dataset(env, tmp_path):
+    c, ds, st = env
+    f = _registered_file(ds, tmp_path)
+    rows = {v["video_id"]: v for v in c.get("/api/videos").json()["videos"]}
+    assert rows["raw"]["in_dataset"] is False
+    j = wait(c, post(c, "/api/jobs/collect", {"mode": "copy", "video_ids": ["raw"], "roots": [str(f.parent)]}).json())
+    assert j["status"] == "done", j
+    assert j["result"]["stored"] and not j["result"]["failed"]
+    assert (ds.path / "media" / "raw" / "raw.bin").read_bytes() == f.read_bytes() and f.exists()
+    rows = {v["video_id"]: v for v in c.get("/api/videos").json()["videos"]}
+    assert rows["raw"]["in_dataset"] is True
+
+
+def test_collect_job_move_removes_the_original(env, tmp_path):
+    c, ds, st = env
+    f = _registered_file(ds, tmp_path)
+    j = wait(c, post(c, "/api/jobs/collect", {"mode": "move", "video_ids": ["raw"], "roots": [str(f.parent)]}).json())
+    assert j["status"] == "done", j
+    assert not f.exists() and (ds.path / "media" / "raw" / "raw.bin").exists()
+
+
+def test_collect_job_rejects_bad_requests(env, tmp_path):
+    c, ds, st = env
+    _registered_file(ds, tmp_path)
+    assert post(c, "/api/jobs/collect", {"mode": "teleport", "video_ids": ["raw"]}).status_code == 400
+    assert post(c, "/api/jobs/collect", {"mode": "copy", "video_ids": ["nope"]}).status_code == 404
+    assert not (ds.path / "media").exists()
+
+
+def test_collect_job_refuses_a_file_outside_the_allowed_folders(env, tmp_path):
+    c, ds, st = env
+    f = _registered_file(ds, tmp_path)
+    st.fs_roots = [tmp_path / "d"]
+    r = post(c, "/api/jobs/collect", {"mode": "move", "video_ids": ["raw"]})
+    assert r.status_code in (400, 403) and "outside the folders" in r.text
+    assert f.exists() and not (ds.path / "media").exists()
+
+
+def test_add_video_job_validates_the_store_option(env, tmp_path):
+    c, ds, st = env
+    f = tmp_path / "footage" / "z.bin"
+    f.parent.mkdir(exist_ok=True)
+    f.write_bytes(b"z" * 1000)
+    assert post(c, "/api/jobs/add-video", {"path": str(f), "video_id": "z", "store": "teleport"}).status_code == 400
+    assert "z" not in c.get("/api/dataset").json()["videos"]
+
+
+def test_build_job_copy_videos_bundles_them(env, tmp_path):
+    c, ds, st = env
+    f = _registered_file(ds, tmp_path)
+    ds.add_annotations([{"kind": "marker", "label": "thing", "start_frame": 1, "end_frame": 2, "origin": "human"}], "raw")
+    j = wait(c, post(c, "/api/jobs/build", {"copy_videos": True, "roots": [str(f.parent)]}).json())
+    assert j["status"] == "done", j
+    latest = (ds.path / "compiled" / "LATEST").read_text().strip()
+    assert (ds.path / "compiled" / latest / "videos" / "raw" / "raw.bin").exists()

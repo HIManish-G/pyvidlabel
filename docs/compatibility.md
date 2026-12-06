@@ -9,12 +9,12 @@ There are two version numbers, always released together while the project is you
 | **spec version** | `SPEC_VERSION` in `vidlabel-spec`, `manifest.json` of every dataset | the format of the files |
 | **library version** | `vidlabel.__version__` | the code that reads and writes them |
 
-The format (spec) is currently at **0.6.0**. The two packages are at **0.6.1** and pin each other exactly (`vidlabel` requires `vidlabel-spec==0.6.1`); the package patch version can move without the format changing.
+The format (spec) is currently at **0.7.0**. The two packages are at **0.6.1** and pin each other exactly (`vidlabel` requires `vidlabel-spec==0.6.1`); the package patch version can move without the format changing.
 
 ## What a version promises
 
 - The **major** version of a dataset's spec must match the library's. A different major version is reported as the error `spec_major`.
-- Within a major version, a library opens datasets written by older minor versions of the spec. A dataset written by 0.4 or 0.5 opens in 0.6.
+- Within a major version, a library opens datasets written by older minor versions of the spec. A dataset written by 0.4, 0.5 or 0.6 opens in 0.7.
 - A newer dataset may use features an older library cannot read. For example, a view using `frame_ranges` (added in 0.6.0) cannot be read by
   a 0.5 library. When a spec feature is added, the entry in [changelog](changelog.md) says so.
 - Custom data in `extra` never needs a spec change and is preserved.

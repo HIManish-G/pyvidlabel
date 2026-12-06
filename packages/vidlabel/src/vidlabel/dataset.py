@@ -6,20 +6,21 @@ import os
 import secrets
 from collections import Counter
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.dataset as pads
 import pyarrow.parquet as pq
-from vidlabel_spec import (COLUMN_NAMES, SPEC_VERSION, FrameIndex, Kind, Label, Manifest, Origin, Status, VideoMetadata, View, Vocab,
+from vidlabel_spec import (COLUMN_NAMES, SPEC_VERSION, FrameIndex, Kind, Label, Manifest, Origin, Status, VideoMetadata, VideoSource, View, Vocab,
                            is_valid_origin)
 
 from . import masks as _masks
 from ._arrow import ARROW_SCHEMA, empty_table, write_parquet
 from .validate import Issue, ValidationError, check_annotation_table, check_tracks, errors
 
+MEDIA_DIR = "media"                      # videos stored inside the dataset live in media/<video_id>/
 _ROW_FIELDS = set(COLUMN_NAMES) | {"box"}
 _IMMUTABLE = {"annotation_id", "video_id", "mask", "mask_codec"}
 
@@ -130,7 +131,7 @@ class Dataset:
     def add_video(self, meta: VideoMetadata | Mapping[str, Any], exist_ok: bool = False, *,
                   frame_index: FrameIndex | None = None) -> VideoMetadata:
         """Register a video from a VideoMetadata (or a dict of its fields), e.g. from `probe_video`. The video file itself
-        is never copied. Raises FileExistsError if the id exists, unless `exist_ok=True` (which replaces the metadata).
+        is not copied or moved; `store_video` does that, if you want the file inside the dataset folder. Raises FileExistsError if the id exists, unless `exist_ok=True` (which replaces the metadata).
 
         `frame_index` (from `probe_frame_index`) is stored next to the metadata; see `set_frame_index`."""
         meta = meta if isinstance(meta, VideoMetadata) else VideoMetadata.model_validate(meta)
@@ -173,14 +174,100 @@ class Dataset:
         for s in meta.sources:
             uri = s.uri[7:] if s.uri.startswith("file://") else s.uri
             if "://" not in uri:
-                if Path(uri).exists():
-                    return Path(uri)
+                p = self._source_path(uri)
+                if p is not None and p.exists():
+                    return p
                 names.append(Path(uri).name)
         for root in roots:
             for n in names:
                 for hit in Path(root).rglob(n):
                     return hit
         return None
+
+    def _source_path(self, uri: str) -> Path | None:
+        """A recorded source as a path. A relative one (as written by `store_video`) is relative to the dataset folder and may not
+        climb out of it; an absolute one is used as it is."""
+        p = Path(uri)
+        if p.is_absolute() or (len(uri) > 1 and uri[1] == ":"):
+            return p
+        if ".." in Path(uri.replace("\\", "/")).parts:
+            return None
+        return self.path / uri.replace("\\", "/")
+
+    def store_video(self, video_id: str, mode: str = "copy", *, roots: Sequence[str | Path] = (),
+                    progress: Callable[[int, int], None] | None = None) -> dict[str, Any]:
+        """Put the video file inside the dataset folder, at `media/<video_id>/<file name>`, and record that place (relative to the
+        dataset folder, so the dataset can be moved or zipped with its videos).
+
+        `mode="copy"` leaves the original where it is and keeps it as a second source. `mode="move"` moves it: on the same file
+        system that is a rename; otherwise the file is copied, verified byte for byte, recorded, and only then deleted from its
+        old place (if that deletion fails the copy still stands and `left_behind` names the old file).
+
+        The file is found through the recorded sources, then by file name under `roots`. If the metadata has a `content_hash`, a file
+        that does not match it is refused. Safe to run again: a video that is already inside the dataset returns `action="already"`.
+        Returns {video_id, path, mode, action, bytes, left_behind}. Raises FileNotFoundError, FileExistsError (a different file is
+        already at the destination), ValueError (hash mismatch) or OSError (no space, copy failed); the dataset is unchanged then."""
+        from .storage import check_space, copy_verified, same_device, sha256_file
+        if mode not in ("copy", "move"):
+            raise ValueError("mode must be 'copy' or 'move'")
+        meta = self.video(video_id)
+        src = self.resolve_video_path(video_id, roots)
+        if src is None:
+            raise FileNotFoundError(f"cannot find the file of video '{video_id}' (recorded: {[s.uri for s in meta.sources]}); "
+                                    "pass roots=[...] to search for it by name")
+        dest = self.path / MEDIA_DIR / video_id / src.name
+        rel = f"{MEDIA_DIR}/{video_id}/{src.name}"
+        result = {"video_id": video_id, "path": rel, "mode": mode, "action": "already", "bytes": src.stat().st_size, "left_behind": None}
+        if src.resolve() == dest.resolve():
+            return result
+        if dest.exists():
+            if meta.content_hash and sha256_file(dest) != meta.content_hash:
+                raise FileExistsError(f"{dest} already exists and is a different file; remove it or rename the video")
+            if not meta.content_hash and dest.stat().st_size != src.stat().st_size:
+                raise FileExistsError(f"{dest} already exists and is a different file; remove it or rename the video")
+            result["action"] = "reused"                   # an earlier run copied it but did not finish recording it
+        sources = [s for s in meta.sources if s.uri != rel]
+        if mode == "move":
+            sources = [s for s in sources if self._source_path(s.uri[7:] if s.uri.startswith("file://") else s.uri) != src]
+        new = meta.model_copy(update={"sources": [VideoSource(uri=rel), *sources]})
+        made = not dest.parent.exists()
+        dest.parent.mkdir(parents=True, exist_ok=True)
+
+        def undo_folders() -> None:                       # a refused or failed store leaves no empty folders behind
+            if made:
+                for d in (dest.parent, dest.parent.parent):
+                    try:
+                        d.rmdir()
+                    except OSError:
+                        break
+        renamed = False
+        try:
+            if result["action"] != "reused":
+                if mode == "move" and same_device(src, dest.parent):
+                    if meta.content_hash and sha256_file(src) != meta.content_hash:
+                        raise ValueError(f"{src} does not match the file that was registered (its hash differs); nothing was moved")
+                    os.replace(src, dest)                 # same file system: nothing is copied, nothing can be half-done
+                    renamed = True
+                else:
+                    copy_verified(src, dest, expected=meta.content_hash, progress=progress)
+                result["action"] = "moved" if mode == "move" else "copied"
+            try:
+                _write_json(self._vdir(video_id) / "metadata.json", new.model_dump_json(indent=2, exclude_none=True))
+            except BaseException:
+                if renamed:
+                    os.replace(dest, src)                 # put it back: the dataset still points at the old place
+                elif result["action"] in ("copied", "moved"):
+                    dest.unlink(missing_ok=True)
+                raise
+        except BaseException:
+            undo_folders()
+            raise
+        if mode == "move" and not renamed and src.exists():
+            try:
+                src.unlink()
+            except OSError:
+                result["left_behind"] = str(src)
+        return result
 
     # ---- views ----
     def add_view(self, view: View | Mapping[str, Any], exist_ok: bool = False) -> View:

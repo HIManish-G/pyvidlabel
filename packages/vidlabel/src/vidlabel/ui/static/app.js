@@ -388,12 +388,17 @@ async function pageBrowse(main) {
   const { roots } = await GET("/api/roots");
   const path = h("input", { type: "text", "aria-label": "Path to the video file", placeholder: "path to a video file" }), vid = h("input", { type: "text", "aria-label": "Name for the video", placeholder: "name (default: the file name)" });
   const hash = h("input", { type: "checkbox", checked: true }), index = h("input", { type: "checkbox", checked: true }), pbox = h("div");
+  const where = h("select", { "aria-label": "Where the video file is kept" }, [["", "Leave the file where it is"], ["copy", "Copy it into the dataset folder"], ["move", "Move it into the dataset folder"]].map(([v, t]) => h("option", { value: v }, t)));
+  const whereNote = h("div", { class: "muted", style: "margin-top:4px" });
+  const paintWhere = () => whereNote.textContent = { "": "The dataset records where the file is. Nothing is copied or changed.", copy: "A verified copy goes in the dataset folder (media/); the original stays. The dataset can then be moved or zipped with its videos.", move: "The file goes into the dataset folder (media/) and is removed from where it is now, once the copy is verified." }[where.value];
+  where.addEventListener("change", paintWhere); paintWhere();
   const add = async (btn) => {
     if (!path.value.trim()) { toast("Choose a video file first.", true); return; }
     btn.disabled = true; const pb = progressBox(); pbox.replaceChildren(pb);
-    const r = await runJob("add-video", { path: path.value.trim(), video_id: vid.value.trim() || null, hash: hash.checked, index: index.checked }, pb.update);
+    if (where.value === "move" && !(await confirmBox("Move this file?", "The file will be moved into the dataset folder and removed from its current place. The copy is verified before the original is removed."))) { btn.disabled = false; pbox.replaceChildren(); return; }
+    const r = await runJob("add-video", { path: path.value.trim(), video_id: vid.value.trim() || null, hash: hash.checked, index: index.checked, store: where.value || null }, pb.update);
     btn.disabled = false; pbox.replaceChildren();
-    if (r) { S.flash = [h("div", { class: "notice" }, `Added ${r.video_id}: ${r.width}×${r.height}, ${fmt(r.frame_count)} frames.`), r.notes.map(n => h("div", { class: "notice warn" }, n))]; render(); }
+    if (r) { S.flash = [h("div", { class: "notice" }, `Added ${r.video_id}: ${r.width}×${r.height}, ${fmt(r.frame_count)} frames.` + (r.stored ? ` The file is in the dataset at ${r.stored}.` : "")), r.notes.map(n => h("div", { class: "notice warn" }, n))]; render(); }
   };
   const rootsBox = h("div");
   const paintRoots = () => rootsBox.replaceChildren(roots.length ? roots.map(r => h("div", { class: "row" }, h("span", { class: "mono" }, r), h("button", { class: "small", onclick: async () => { roots.splice(roots.indexOf(r), 1); await saveRoots(); } }, "Remove"))) : h("span", { class: "muted" }, "None. Videos are looked up where the dataset recorded them."));
@@ -404,11 +409,13 @@ async function pageBrowse(main) {
     h("div", { class: "card" }, h("h2", {}, "Add a video"),
       h("div", { class: "row", style: "margin-bottom:8px" }, path, S.session.can_browse_files ? h("button", { onclick: () => pickFolder(path.value.trim().replace(/^["']|["']$/g, ""), p => { path.value = p; if (!vid.value) vid.value = ""; }, true) }, "Browse") : null),
       vid, h("div", { class: "row", style: "margin:8px 0" }, h("label", { class: "row tight" }, hash, "Fingerprint the file"), h("label", { class: "row tight" }, index, "Read keyframes and timestamps")),
+      h("label", { class: "row tight", style: "margin-bottom:8px" }, "File storage", where), whereNote, h("div", { style: "height:8px" }),
       h("button", { class: "primary", onclick: e => add(e.target) }, "Add video"), pbox),
+    collectCard(videos),
     h("div", { class: "card" }, h("h2", {}, `${videos.length} video${videos.length === 1 ? "" : "s"}`),
       videos.length ? h("table", {}, h("thead", {}, h("tr", {}, ["Video", "Size", "fps", "Frames", "File", "Index", "Fingerprint", ""].map(hth))),
         h("tbody", {}, videos.map(v => h("tr", {}, h("td", {}, h("a", { href: "#/video/" + encodeURIComponent(v.video_id) }, v.video_id)), h("td", {}, `${v.width}×${v.height}`),
-          h("td", {}, +Number(v.fps).toFixed(3) + (v.is_vfr ? " variable" : "")), h("td", {}, fmt(v.frame_count)), h("td", {}, v.file_found ? tag("found", "ok") : tag("not found", "warn")),
+          h("td", {}, +Number(v.fps).toFixed(3) + (v.is_vfr ? " variable" : "")), h("td", {}, fmt(v.frame_count)), h("td", {}, v.file_found ? tag(v.in_dataset ? "in dataset" : "found", "ok") : tag("not found", "warn")),
           h("td", {}, v.has_index ? tag("yes", "ok") : tag("no", "warn")), h("td", {}, v.has_hash ? tag("yes", "ok") : tag("no", "warn")),
           h("td", { class: "right" }, h("div", { class: "row tight", style: "justify-content:flex-end" }, h("button", { class: "small", onclick: () => checkDialog(v) }, "Check"),
             h("button", { class: "small", onclick: async () => { const pb = progressBox(); const close = modal("Index " + v.video_id, pb, []); const r = await runJob("index", { video_ids: [v.video_id], force: true }, pb.update); close(); if (r) { const x = r.results[0]; toast(x.ok ? `Indexed ${v.video_id}: keyframe every ${x.keyframe_median} frames.` : x.error, !x.ok); render(); } } }, "Index"))))))) : h("div", { class: "empty" }, "No videos yet. Add one above.")),
@@ -417,6 +424,23 @@ async function pageBrowse(main) {
       S.session.can_browse_files ? h("button", { style: "margin-top:8px", onclick: () => pickFolder("", async p => { roots.push(p); await saveRoots(); }) }, "Add a folder") : null),
     cacheCard()));
   S.flash = null;
+}
+function collectCard(videos) {
+  const outside = videos.filter(v => v.file_found && !v.in_dataset), out = h("div");
+  if (!videos.length) return null;
+  const mode = h("select", { "aria-label": "Copy or move the files" }, [["copy", "Copy them (the originals stay)"], ["move", "Move them (the originals are removed after a verified copy)"]].map(([v, t]) => h("option", { value: v }, t)));
+  const go = async btn => {
+    if (mode.value === "move" && !(await confirmBox(`Move ${outside.length} video file${outside.length === 1 ? "" : "s"}?`, "Each file is copied into the dataset folder and compared byte for byte before the original is removed. A file that does not match what the dataset recorded is left alone."))) return;
+    btn.disabled = true; const pb = progressBox(); out.replaceChildren(pb);
+    const r = await runJob("collect", { mode: mode.value, video_ids: outside.map(v => v.video_id) }, pb.update);
+    btn.disabled = false; out.replaceChildren();
+    if (r) { S.flash = [h("div", { class: "notice" }, `${r.stored.length} video${r.stored.length === 1 ? "" : "s"} ${mode.value === "move" ? "moved into" : "copied into"} the dataset folder.`),
+      r.failed.map(f => h("div", { class: "notice bad" }, `${f.video_id}: left as it was. ${f.error}`)), r.left_behind.map(p => h("div", { class: "notice warn" }, `The copy is safe, but the original could not be deleted: ${p}`))]; render(); }
+  };
+  return h("div", { class: "card" }, h("h2", {}, "Keep the videos inside the dataset"),
+    h("p", { class: "muted" }, outside.length ? `${outside.length} of ${videos.length} video file${videos.length === 1 ? " is" : "s are"} stored outside the dataset folder. Bring them in so the data sits alongside the annotations, and the whole folder can be moved, zipped or shared.`
+      : "Every video file is already inside the dataset folder."),
+    outside.length ? h("div", { class: "row" }, mode, h("button", { onclick: e => go(e.target) }, "Bring videos in")) : null, out);
 }
 function cacheCard() {
   const fmtSel = h("select", { "aria-label": "Picture format" }, ["jpg", "png"].map(f => h("option", { value: f }, f))), q = h("input", { type: "number", "aria-label": "Quality, 1 to 100", value: 95, min: 1, max: 100, style: "width:80px" }),
@@ -600,11 +624,12 @@ async function pageReleases(main) {
   await refreshInfo();
   const { releases } = await GET("/api/releases");
   const stat = { unreviewed: true, approved: true, rejected: false };
+  const withVideos = h("input", { type: "checkbox" });
   const out = h("div", {}, S.flash || []), pbox = h("div");
   S.flash = null;
   const build = async (btn) => {
     btn.disabled = true; const pb = progressBox(); pbox.replaceChildren(pb); out.replaceChildren();
-    const r = await runJob("build", { statuses: Object.keys(stat).filter(k => stat[k]) }, pb.update);
+    const r = await runJob("build", { statuses: Object.keys(stat).filter(k => stat[k]), copy_videos: withVideos.checked }, pb.update);
     pbox.replaceChildren(); btn.disabled = false;
     if (r) { S.flash = [h("div", { class: "notice" }, `Built ${r.release_id}: ${fmt(r.n_rows)} rows.`), r.notes.map(n => h("div", { class: "notice warn" }, n))]; await refreshInfo(); render(); }
   };
@@ -617,6 +642,8 @@ async function pageReleases(main) {
     h("div", { class: "card" }, h("h2", {}, "Build a release"),
       h("div", { class: "row" }, "Include rows that are:", Object.keys(stat).map(k => h("label", { class: "row tight" }, h("input", { type: "checkbox", checked: stat[k], onchange: e => { stat[k] = e.target.checked; } }), k))),
       h("p", { class: "muted" }, "Rows you have only drafted (not committed) are not included. Including rejected rows builds a release that is not made ‘latest’."),
+      h("label", { class: "row tight" }, withVideos, "Include copies of the videos in the release folder"),
+      h("p", { class: "muted" }, "Makes the release folder self-contained: the annotations alongside the videos they describe, each file checked and listed with its fingerprint. Videos can be large."),
       h("button", { class: "primary", onclick: e => build(e.target) }, "Build release"), pbox, out),
     h("p", {}, h("a", { href: "#/inspector" }, "Inspect what a training sample contains →"))));
 }

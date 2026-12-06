@@ -805,3 +805,41 @@ def test_undo_on_the_review_page_keeps_its_filters(page):
     assert pg.locator("tbody tr").count() == rows_before
     assert pg.inner_text("tbody tr:first-child") == first
     assert pg.errors == []
+
+
+def test_storing_videos_in_the_dataset_from_the_pages(page, tmp_path):
+    pg, ds, base = page
+    vp = make_video(tmp_path / "third.mp4", n=30)
+    pg.goto(f"{base}/#/browse")
+    pg.reload()
+    # add with a copy: the original stays, the dataset keeps its own file
+    pg.fill("input[placeholder='path to a video file']", str(vp))
+    pg.fill("input[placeholder^='name']", "third")
+    pg.select_option("select[aria-label='Where the video file is kept']", "copy")
+    pg.click("button:has-text('Add video')")
+    pg.wait_for_selector(".notice:has-text('The file is in the dataset')", timeout=30000)
+    assert vp.exists() and (ds.path / "media" / "third" / "third.mp4").exists()
+    pg.wait_for_selector("tr:has-text('third') :text('in dataset')")
+    # a video that is outside the dataset is offered to the collect card; moving asks first
+    other = make_video(tmp_path / "fourth.mp4", n=30)
+    pg.fill("input[placeholder='path to a video file']", str(other))
+    pg.fill("input[placeholder^='name']", "fourth")
+    pg.click("button:has-text('Add video')")
+    pg.wait_for_selector(".notice:has-text('Added fourth')", timeout=30000)
+    pg.wait_for_selector("text=Keep the videos inside the dataset")
+    pg.select_option("select[aria-label='Copy or move the files']", "move")
+    pg.click("button:has-text('Bring videos in')")
+    pg.click(".modal button:has-text('Move'), .modal button:has-text('OK'), .modal button.primary")
+    pg.wait_for_selector(".notice:has-text('moved into the dataset folder')", timeout=30000)
+    assert not other.exists()
+    for v in ("fourth",):
+        assert (ds.path / "media" / v / "fourth.mp4").exists()
+    # a release can carry its videos
+    pg.goto(f"{base}/#/releases")
+    pg.reload()
+    pg.check("text=Include copies of the videos in the release folder")
+    pg.click("button:has-text('Build release')")
+    pg.wait_for_selector(".notice:has-text('Built')", timeout=60000)
+    latest = (ds.path / "compiled" / "LATEST").read_text().strip()
+    assert any((ds.path / "compiled" / latest / "videos" / "clip").glob("clip*"))
+    assert not pg.errors

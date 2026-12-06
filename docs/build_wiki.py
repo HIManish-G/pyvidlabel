@@ -33,6 +33,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str, str]]]] = [
         ("views.md", "Views", "Views"),
         ("masks.md", "Masks", "Masks"),
         ("releases.md", "Releases", "Releases"),
+        ("storage.md", "Storing-Videos", "Keeping videos with the dataset"),
         ("validation.md", "Validation", "Validation"),
         ("ui.md", "Web-Interface", "Web interface"),
         ("agents.md", "AI-Agents", "AI agents"),

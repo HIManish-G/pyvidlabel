@@ -20,6 +20,7 @@ leaves to you. It is not a security audit; no one outside the project has review
   A dataset from someone else can name any path on your machine as a video source; the worst effect is that `ffprobe` or OpenCV is
   asked to open that file. Do not run preview or training on a dataset whose video paths you have not looked at (they are in
   each `videos/<id>/metadata.json` under `sources`, and `ds.video(id).sources` in Python), and use `--root` or `roots=[...]` to resolve videos by file name inside a folder you choose.
+- A relative source is read relative to the dataset folder and is refused if it contains `..`, so a stored-video path cannot leave the dataset.
 - Text files are written and read as UTF-8 on every platform.
 
 ## Masks
@@ -29,6 +30,8 @@ with the video size **without decoding**, so run it first on a dataset you did n
 decode. A corrupt payload is an error (`mask_undecodable` with `--deep`), not a crash.
 
 ## Video files
+
+`--move` deletes the original file once the stored copy has been verified; use `--copy` if you want to keep it. See [storage](storage.md).
 
 Decoding is done by OpenCV and ffmpeg, which parse complex untrusted formats. Treat video files from unknown sources like any other
 untrusted media: keep the libraries updated, and consider sandboxing.
