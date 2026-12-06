@@ -96,10 +96,11 @@ def build(ds: Dataset, *, statuses: Sequence[str] = ("unreviewed", "approved"), 
 
 
 def _write_atomic(path: Path, text: str) -> str:
+    data = text.encode("utf-8")                      # bytes, so no platform changes the line endings and the hash is of what is on disk
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
+    tmp.write_bytes(data)
     os.replace(tmp, path)
-    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
 def bundle_videos(ds: Dataset, release_dir: Path, release: Release, video_ids: Sequence[str], *, roots: Sequence[str | Path] = (),

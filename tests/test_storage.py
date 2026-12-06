@@ -209,6 +209,7 @@ def test_a_release_can_carry_its_videos_and_keeps_its_id(env):
     assert on_disk["extra"]["videos_bundled"] == ["v1", "v2"]
     for name, digest in on_disk["files"].items():                           # every listed file has the hash that is recorded
         assert sha256_file(out / name) == digest, name
+    assert b"\r\n" not in (out / "videos" / "v1" / "metadata.json").read_bytes()      # written byte for byte on every platform
     c = Compiled(out)
     assert c.bundled_videos == ["v1", "v2"] and c.video_path("v1") == out / "videos" / "v1" / "v1.mp4" and c.video_path("zz") is None
     assert not list(out.rglob("*.part")) and not list(out.rglob("*.tmp"))

@@ -181,8 +181,8 @@ def test_real_completion_protocol(home):
     import shutil
     import subprocess
     exe = shutil.which("vidlabel")
-    if not exe:
-        pytest.skip("vidlabel is not on PATH")
+    if not exe or os.name == "nt":
+        pytest.skip("needs the vidlabel script and a POSIX shell protocol (Windows completes in PowerShell instead)")
     run(app, ["init", "--name", "street-cams"])
     env = dict(os.environ, _VIDLABEL_COMPLETE="complete_bash", COMP_WORDS="vidlabel info str", COMP_CWORD="2")
     out = subprocess.run([exe], env=env, capture_output=True, text=True, timeout=60).stdout
