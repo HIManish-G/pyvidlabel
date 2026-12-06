@@ -6,15 +6,52 @@ Every command takes the dataset folder as its first argument. Commands exit with
 
 ## `init`
 
-Create an empty dataset.
+Create an empty dataset, in a folder or (with --name) in the store.
 
 ```
-vidlabel init path
+vidlabel init path [options]
 ```
 
 | argument | |
 |---|---|
-| `path` | required |
+| `path` | optional |
+
+| option | default | what it does |
+|---|---|---|
+| `--name` | none | Create it in the store under this name instead of at a path (see `vidlabel datasets`). |
+| `--activate` | off | Also make it the active dataset. |
+
+## `datasets`
+
+List the datasets in the store, and which one is active.
+
+```
+vidlabel datasets [options]
+```
+
+| option | default | what it does |
+|---|---|---|
+| `--json` | off | Print one JSON document instead of text (for programs and agents). |
+
+## `activate`
+
+Make a dataset the one commands use when none is named.
+
+```
+vidlabel activate dataset
+```
+
+| argument | |
+|---|---|
+| `dataset` | required |
+
+## `deactivate`
+
+Stop using an active dataset; commands need a dataset again.
+
+```
+vidlabel deactivate
+```
 
 ## `info`
 

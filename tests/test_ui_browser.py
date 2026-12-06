@@ -843,3 +843,54 @@ def test_storing_videos_in_the_dataset_from_the_pages(page, tmp_path):
     latest = (ds.path / "compiled" / "LATEST").read_text().strip()
     assert any((ds.path / "compiled" / latest / "videos" / "clip").glob("clip*"))
     assert not pg.errors
+
+
+def test_dataset_store_pages(tmp_path, monkeypatch):
+    """A folder that is not a dataset offers the store; datasets are created, opened and made the default from the pages."""
+    monkeypatch.setenv("VIDLABEL_HOME", str(tmp_path / "vlhome"))
+    monkeypatch.delenv("VIDLABEL_DATASET", raising=False)
+    zoo = Dataset.create(tmp_path / "vlhome" / "datasets" / "zoo")
+    zoo.add_labels(["lion"])
+    (tmp_path / "empty").mkdir()
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    srv = uvicorn.Server(uvicorn.Config(create_app(tmp_path / "empty", token="tk", port=port), host="127.0.0.1", port=port, log_level="error"))
+    th = threading.Thread(target=srv.run, daemon=True)
+    th.start()
+    while not srv.started:
+        time.sleep(0.05)
+    try:
+        with sync_api.sync_playwright() as p:
+            try:
+                b = p.chromium.launch()
+            except Exception as e:
+                pytest.skip(f"no Chromium: {e}")
+            pg = b.new_page(viewport={"width": 1280, "height": 800})
+            errors = []
+            pg.on("pageerror", lambda e: errors.append(str(e)))
+            base = f"http://127.0.0.1:{port}"
+            pg.goto(f"{base}/?token=tk")
+            pg.evaluate("localStorage.setItem('vl_author','ana')")
+            pg.goto(f"{base}/#/overview")
+            pg.reload()
+            pg.wait_for_selector("text=Or use the dataset store")
+            pg.click("tr:has-text('zoo') button:has-text('Open')")
+            pg.wait_for_function("() => document.querySelector('#nav a.on') && document.querySelector('#nav a.on').textContent.includes('Overview')")
+            pg.wait_for_selector("#nav a:has-text('Datasets')")             # the navigation now has the Datasets page
+            pg.goto(f"{base}/#/datasets")
+            pg.wait_for_selector("tr:has-text('zoo') span.tag:text-is('open')")
+            pg.fill("input[aria-label='Name for the new dataset']", "street")
+            pg.click("button:has-text('Create in the store')")
+            pg.wait_for_function("() => document.querySelector('#nav a.on') && document.querySelector('#nav a.on').textContent.includes('Overview')")
+            pg.goto(f"{base}/#/datasets")
+            pg.wait_for_selector("tr:has-text('street') span.tag:text-is('open')")
+            assert (tmp_path / "vlhome" / "datasets" / "street" / "manifest.json").exists()
+            pg.click("tr:has-text('zoo') button:has-text('Use as default')")
+            pg.wait_for_selector("tr:has-text('zoo') span.tag:text-is('default')")
+            assert (tmp_path / "vlhome" / "active").read_text().strip() == "zoo"
+            assert not errors
+            b.close()
+    finally:
+        srv.should_exit = True
+        th.join(5)

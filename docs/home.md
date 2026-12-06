@@ -30,6 +30,7 @@ labelling tools and your training code.
 | fix a validation error | [Validation](validation.md) |
 | pin the data a run used | [Releases](releases.md) |
 | keep the video files inside the dataset | [Storing videos](storage.md) |
+| keep named datasets in one place and switch between them | [The dataset store](store.md) |
 | train with PyTorch, and read video fast | [Training](training.md), [Performance](performance.md) |
 | bring in annotations from another tool | [Writing a converter](converters.md) |
 | look up a command or function | [Command line](cli.md), [Python API](python-api.md) |

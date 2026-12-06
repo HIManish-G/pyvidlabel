@@ -116,7 +116,7 @@ let _navPage = "overview";
 function paintNav(page) {
   if (page) _navPage = page;
   const waiting = (S.info && S.info.proposals) || 0;
-  $("#nav").replaceChildren(...NAV.map(([k, t]) => h("a", { href: "#/" + k, class: (_navPage === k || (k === "browse" && _navPage === "video")) ? "on" : "", "aria-current": (_navPage === k || (k === "browse" && _navPage === "video")) ? "page" : null },
+  $("#nav").replaceChildren(...NAV.filter(([k]) => k !== "datasets" || S.session.has_store).map(([k, t]) => h("a", { href: "#/" + k, class: (_navPage === k || (k === "browse" && _navPage === "video")) ? "on" : "", "aria-current": (_navPage === k || (k === "browse" && _navPage === "video")) ? "page" : null },
     t, k === "proposals" && waiting ? [" ", h("span", { class: "badge", title: waiting + " rows proposed by agents are waiting for you" }, waiting)] : null)));
 }
 
@@ -255,7 +255,7 @@ function pickFolder(start, then, files) {
 }
 
 /* ---------- router ---------- */
-const NAV = [["overview", "Overview"], ["browse", "Videos"], ["labels", "Labels"], ["views", "Views"], ["review", "Review"], ["proposals", "Proposals"], ["validation", "Validation"], ["releases", "Releases"], ["inspector", "Sample inspector"], ["history", "History"]];
+const NAV = [["overview", "Overview"], ["browse", "Videos"], ["labels", "Labels"], ["views", "Views"], ["review", "Review"], ["proposals", "Proposals"], ["validation", "Validation"], ["releases", "Releases"], ["inspector", "Sample inspector"], ["history", "History"], ["datasets", "Datasets"]];
 function parseHash() {
   const [path, query] = (location.hash.slice(2) || "overview").split("?");
   return { parts: path.split("/").map(decodeURIComponent), q: Object.fromEntries(new URLSearchParams(query || "")) };
@@ -282,20 +282,50 @@ async function render() {
   const ann = $("#announce"); if (ann) ann.textContent = title;
   if (!S.session.has_dataset) return pageSetup(main);
   try {
-    const pages = { overview: pageOverview, browse: pageBrowse, video: pageViewer, labels: pageLabels, views: pageViews, review: pageReview, proposals: pageProposals, validation: pageValidation, releases: pageReleases, inspector: pageInspector, history: pageHistory };
+    const pages = { overview: pageOverview, browse: pageBrowse, video: pageViewer, labels: pageLabels, views: pageViews, review: pageReview, proposals: pageProposals, validation: pageValidation, releases: pageReleases, inspector: pageInspector, datasets: pageDatasets, history: pageHistory };
     await (pages[parts[0]] || pageOverview)(main, parts, q, () => mine === renderToken);
   } catch (e) { main.replaceChildren(h("div", { class: "page" }, h("div", { class: "notice bad" }, e.message))); }
 }
 
+/* ---------- datasets in the store ---------- */
+async function switchDataset(name) {
+  if (await attempt(() => POST("/api/datasets/open", { name }))) { location.hash = "#/overview"; location.reload(); }
+}
+function storeList(r) {
+  return r.datasets.length ? h("table", {}, h("thead", {}, h("tr", {}, ["Dataset", "Videos", "Where", ""].map(hth))),
+    h("tbody", {}, r.datasets.map(d => h("tr", {}, h("td", {}, d.name, d.open ? [" ", tag("open", "ok")] : null, d.active ? [" ", tag("default", "ok")] : null),
+      h("td", { class: "num" }, d.videos == null ? "?" : fmt(d.videos)), h("td", { class: "mono" }, d.path),
+      h("td", { class: "right" }, h("div", { class: "row tight", style: "justify-content:flex-end" },
+        d.open ? null : h("button", { class: "small", onclick: () => switchDataset(d.name) }, "Open"),
+        d.active ? h("button", { class: "small", onclick: async () => { if (await attempt(() => POST("/api/datasets/activate", { name: null }))) render(); } }, "Stop using as default")
+          : h("button", { class: "small", onclick: async () => { if (await attempt(() => POST("/api/datasets/activate", { name: d.name }))) { toast(`${d.name} is the default for commands.`); render(); } } }, "Use as default")))))))
+    : h("div", { class: "empty" }, "No datasets in the store yet.");
+}
+function createInStore(label) {
+  const name = h("input", { type: "text", "aria-label": "Name for the new dataset", placeholder: "name, for example street-cams" });
+  return h("div", { class: "row" }, name, h("button", { class: label ? "" : "primary", onclick: async () => {
+    if (!name.value.trim()) { toast("Enter a name first.", true); return; }
+    if (await attempt(() => POST("/api/init", { name: name.value.trim() }))) { location.hash = "#/overview"; location.reload(); } } }, "Create in the store"));
+}
+async function pageDatasets(main) {
+  const r = await GET("/api/datasets");
+  main.replaceChildren(h("div", { class: "page" }, h("h1", {}, "Datasets"),
+    h("p", { class: "muted" }, `A shared folder of named datasets (${r.store}). Opening one here switches this page to it. The default is the one commands such as vidlabel info use when no dataset is named.`),
+    h("div", { class: "card" }, storeList(r)),
+    h("div", { class: "card" }, h("h2", {}, "New dataset"), createInStore())));
+}
 /* ---------- setup ---------- */
-function pageSetup(main) {
+async function pageSetup(main) {
+  let store = null;
+  if (S.session.has_store) { try { store = await GET("/api/datasets"); } catch (e) { store = null; } }
   const path = h("input", { type: "text", value: S.session.path });
   main.replaceChildren(h("div", { class: "page" }, h("h1", {}, "Create a dataset"),
     h("p", { class: "muted" }, "This folder is not a vidlabel dataset yet. A dataset is a folder of small files; your videos stay where they are."),
     h("div", { class: "card" }, h("label", {}, "Dataset folder"), path,
       h("div", { class: "row", style: "margin-top:10px" },
         S.session.can_browse_files ? h("button", { onclick: () => pickFolder(path.value, p => { path.value = p; }) }, "Browse…") : null,
-        h("button", { class: "primary", onclick: async () => { if (await attempt(() => POST("/api/init", { path: path.value }))) { S.session = await GET("/api/session"); await boot2(); } } }, "Create dataset")))));
+        h("button", { class: "primary", onclick: async () => { if (await attempt(() => POST("/api/init", { path: path.value }))) { S.session = await GET("/api/session"); await boot2(); } } }, "Create dataset"))),
+    store ? h("div", { class: "card" }, h("h2", {}, "Or use the dataset store"), storeList(store), h("div", { style: "height:10px" }), createInStore(true)) : null));
 }
 
 /* ---------- overview ---------- */

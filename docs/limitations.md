@@ -22,6 +22,7 @@ An honest list of what vidlabel does not do, what has not been verified, and wha
 - **One table per video.** Many tiny videos (or images registered as one-frame videos) mean many small files. Millions of rows across
   hundreds of videos work; tens of thousands of videos have not been tried.
 - **Storing videos does not deduplicate.** Two videos with the same content are stored twice; `--copy` of a large collection needs as much free space as the files.
+- **The active dataset is a convenience, not isolation.** It is one setting per user (or per shell with `VIDLABEL_DATASET`). Scripts and CI should name the dataset. Tab completion needs a shell that supports it; Windows `cmd.exe` does not.
 - **Labels cannot be renamed or deleted** by a command; see [how-to](howto.md#delete-or-relabel).
 - **Single-frame boxes and masks.** A tracked object is one row per frame, linked by `track_id`; interpolation between keyframes is not
   built in.

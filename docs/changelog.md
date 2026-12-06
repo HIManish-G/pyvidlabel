@@ -11,6 +11,8 @@ The spec version and the library version move together. "Spec" entries change th
 **Library**
 - `add-video --copy|--move` and the new `collect` command keep video files inside the dataset, with verified copies, hash checks, disk-space checks and no overwriting. Nothing is copied unless asked.
 - `build --copy` bundles the videos a release uses into the release folder without changing its id; `Compiled.bundled_videos` and `Compiled.video_path()`.
+- Optional dataset store: `vidlabel init --name NAME` creates a dataset in `~/.vidlabel/datasets` (or `$VIDLABEL_HOME`), commands accept a name in place of a path, and `vidlabel activate NAME` / `deactivate` / `datasets` set and show the dataset used when none is named (`$VIDLABEL_DATASET` overrides it per shell). `vidlabel --install-completion` adds tab completion of dataset names. Datasets at paths work exactly as before.
+- Web interface: a Datasets page (list, open, create, set default; local interface only) and a store list when a folder is not a dataset yet.
 - Web interface: file storage choice when adding a video, a *Keep the videos inside the dataset* card, and a release option to include the videos.
 
 **Web interface**

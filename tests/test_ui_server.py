@@ -718,3 +718,57 @@ def test_build_job_copy_videos_bundles_them(env, tmp_path):
     assert j["status"] == "done", j
     latest = (ds.path / "compiled" / "LATEST").read_text().strip()
     assert (ds.path / "compiled" / latest / "videos" / "raw" / "raw.bin").exists()
+
+
+# ---------------------------------------------------------------- the dataset store
+@pytest.fixture
+def store_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIDLABEL_HOME", str(tmp_path / "vlhome"))
+    monkeypatch.delenv("VIDLABEL_DATASET", raising=False)
+    return tmp_path / "vlhome"
+
+
+def test_store_list_create_open_and_activate(env, store_home):
+    c, ds, st = env
+    assert c.get("/api/session").json()["has_store"] is True
+    assert c.get("/api/datasets").json()["datasets"] == []
+    made = post(c, "/api/init", {"name": "street"})
+    assert made.status_code == 200 and (store_home / "datasets" / "street" / "manifest.json").exists()
+    rows = c.get("/api/datasets").json()["datasets"]
+    assert [r["name"] for r in rows] == ["street"] and rows[0]["open"] is True       # creating opens it
+    other = Dataset.create(store_home / "datasets" / "zoo")
+    other.add_labels(["lion"])
+    assert post(c, "/api/datasets/open", {"name": "zoo"}).status_code == 200
+    assert [l["name"] for l in c.get("/api/dataset").json()["labels"]] == ["lion"]
+    assert {r["name"]: r["open"] for r in c.get("/api/datasets").json()["datasets"]} == {"street": False, "zoo": True}
+    assert post(c, "/api/datasets/activate", {"name": "street"}).json()["active"] == "street"
+    assert (store_home / "active").read_text().strip() == "street"
+    assert post(c, "/api/datasets/activate", {"name": None}).json()["active"] is None
+    assert not (store_home / "active").exists()
+
+
+def test_store_refuses_bad_names_and_unknown_datasets(env, store_home):
+    c, ds, st = env
+    assert post(c, "/api/init", {"name": "../escape"}).status_code == 400
+    assert post(c, "/api/datasets/open", {"name": "nope"}).status_code == 404
+    assert post(c, "/api/datasets/activate", {"name": "nope"}).status_code in (400, 404)
+    assert not (store_home / "datasets").exists() or not list((store_home / "datasets").iterdir())
+
+
+def test_store_refuses_to_switch_while_a_job_runs(env, store_home):
+    c, ds, st = env
+    Dataset.create(store_home / "datasets" / "zoo")
+    st.jobs.busy = lambda: True
+    assert post(c, "/api/datasets/open", {"name": "zoo"}).status_code == 409
+    assert [d["open"] for d in c.get("/api/datasets").json()["datasets"]] == [False]
+
+
+def test_store_is_not_offered_on_a_shared_server(tmp_path, store_home):
+    Dataset.create(tmp_path / "d")
+    a = uiapp.create_app(tmp_path / "d", token="t", host="0.0.0.0", port=9000)
+    c = TestClient(a, base_url="http://0.0.0.0:9000")
+    c.cookies.set("vl_token", "t")
+    assert c.get("/api/session").json()["has_store"] is False
+    assert c.get("/api/datasets").status_code in (400, 403)
+    assert post(c, "/api/datasets/open", {"name": "x"}).status_code in (400, 403)
+    assert post(c, "/api/init", {"name": "x"}).status_code in (400, 403)

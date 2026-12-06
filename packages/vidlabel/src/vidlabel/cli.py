@@ -5,14 +5,16 @@ import json
 import os
 import subprocess
 from pathlib import Path
-from typing import Optional
+from typing import Annotated, Optional
 
 import typer
+from typer.core import TyperCommand
 from pydantic import ValidationError as PydanticValidationError
 
+from . import store
 from .dataset import Dataset
 
-app = typer.Typer(no_args_is_help=True, add_completion=False, help="vidlabel: video annotation datasets.")
+app = typer.Typer(no_args_is_help=True, add_completion=True, help="vidlabel: video annotation datasets.")
 
 
 def _message(e: BaseException) -> str:
@@ -55,20 +57,126 @@ def _emit(obj) -> None:
 JSON_OPT = typer.Option(False, "--json", help="Print one JSON document instead of text (for programs and agents).")
 
 
-def _command(*args, **kwargs):
+def _dataset_arg(text: str) -> Path:
+    """A dataset given as a folder, or as the name of a dataset in the store (see `vidlabel datasets`)."""
+    return store.locate(text)
+
+
+def _complete_dataset(incomplete: str) -> list[str]:
+    """Shell completion: the dataset names in the store."""
+    try:
+        return [n for n in store.names() if n.startswith(incomplete)]
+    except OSError:
+        return []
+
+
+DatasetPath = Annotated[Path, typer.Argument(
+    parser=_dataset_arg, autocompletion=_complete_dataset, metavar="DATASET",
+    help="The dataset folder, or the name of a dataset in the store. May be left out when a dataset is active (`vidlabel activate`).")]
+
+
+class _DatasetCommand(TyperCommand):
+    """A command whose first argument is the dataset. When that argument is missing and a dataset is active, the active one is used."""
+
+    def _first_positional(self, ctx, args: list[str]):
+        takes_value = set()
+        for prm in self.get_params(ctx):
+            if getattr(prm, "is_flag", False) or not getattr(prm, "opts", None):
+                continue
+            takes_value.update(prm.opts)
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a == "--":
+                return args[i + 1] if i + 1 < len(args) else None
+            if a.startswith("-") and len(a) > 1:
+                i += 2 if (a in takes_value) else 1
+                continue
+            return a
+        return None
+
+    def parse_args(self, ctx, args):
+        args = list(args)
+        ref = store.active_ref()
+        if ref and not any(a in ("--help", "-h") for a in args):
+            first = self._first_positional(ctx, args)
+            if first is None or not (Path(os.path.expanduser(first)).is_dir() or store.has(first)):
+                target = store.locate(ref)
+                typer.echo(f"[using dataset {ref!r}: {target}]", err=True)
+                args = [str(target)] + args
+        return super().parse_args(ctx, args)
+
+
+def _command(*args, dataset: bool = True, **kwargs):
+    if dataset:
+        kwargs.setdefault("cls", _DatasetCommand)
     register = app.command(*args, **kwargs)
     return lambda fn: register(_friendly(fn))
 
 
-@_command()
-def init(path: Path):
-    """Create an empty dataset."""
+@_command(dataset=False)
+def init(path: Optional[Path] = typer.Argument(None, help="Folder to create the dataset in."),
+         name: Optional[str] = typer.Option(None, "--name", help="Create it in the store under this name instead of at a path (see `vidlabel datasets`)."),
+         activate_it: bool = typer.Option(False, "--activate", help="Also make it the active dataset.")):
+    """Create an empty dataset, in a folder or (with --name) in the store."""
+    if (path is None) == (name is None):
+        raise typer.BadParameter("give a folder, or --name NAME, but not both")
+    if name is not None:
+        ds = store.create(name)
+        typer.echo(f"created {name!r} in the store: {ds.path}")
+        if activate_it:
+            store.set_active(name)
+            typer.echo(f"{name!r} is now the active dataset")
+        else:
+            typer.echo(f"use it with `vidlabel activate {name}`, or by name: `vidlabel info {name}`")
+        return
     Dataset.create(path)
     typer.echo(f"created {path}")
+    if activate_it:
+        store.set_active(path)
+        typer.echo(f"{str(path)!r} is now the active dataset")
+
+
+@_command(dataset=False)
+def datasets(json_out: bool = JSON_OPT):
+    """List the datasets in the store, and which one is active."""
+    rows = store.listing()
+    ref = store.active_ref()
+    if json_out:
+        _emit({"home": str(store.home()), "store": str(store.store_dir()), "active": ref, "active_from": store.active_source(), "datasets": rows})
+        return
+    typer.echo(f"store: {store.store_dir()}")
+    if ref:
+        typer.echo(f"active: {ref}  (from {'$VIDLABEL_DATASET' if store.active_source() == 'environment' else 'vidlabel activate'})")
+    else:
+        typer.echo("active: none")
+    if not rows:
+        typer.echo("no datasets in the store yet. Make one with `vidlabel init --name NAME`.")
+    for r in rows:
+        typer.echo(f"{'*' if r['active'] else ' '} {r['name']:<24} {r['videos'] if r['videos'] is not None else '?':>5} videos  {r['path']}")
+
+
+@_command(dataset=False)
+def activate(dataset: Annotated[str, typer.Argument(autocompletion=_complete_dataset, metavar="DATASET",
+                                                     help="A name in the store, or the folder of a dataset kept elsewhere.")]):
+    """Make a dataset the one commands use when none is named."""
+    path = store.set_active(dataset)
+    typer.echo(f"active dataset: {path}")
+    if store.active_source() == "environment":
+        typer.echo(f"[note] ${store.ACTIVE_ENV} is set in this shell and takes priority over this setting")
+
+
+@_command(dataset=False)
+def deactivate():
+    """Stop using an active dataset; commands need a dataset again."""
+    had = store.clear_active()
+    typer.echo("no dataset is active now" if had else "no dataset was active")
+    if store.active_source() == "environment":
+        typer.echo(f"[note] ${store.ACTIVE_ENV} is still set in this shell")
 
 
 @_command()
-def info(path: Path, json_out: bool = JSON_OPT):
+def info(path: DatasetPath, json_out: bool = JSON_OPT):
     """Show what is in a dataset."""
     s = Dataset.open(path).stats()
     if json_out:
@@ -92,7 +200,7 @@ def info(path: Path, json_out: bool = JSON_OPT):
 
 
 @_command()
-def validate(path: Path, deep: bool = typer.Option(False, help="Also decode every mask and cross-check its box."), json_out: bool = JSON_OPT):
+def validate(path: DatasetPath, deep: bool = typer.Option(False, help="Also decode every mask and cross-check its box."), json_out: bool = JSON_OPT):
     """Check a dataset against the spec. Exit code 1 if there are errors."""
     from .validate import validate_dataset
     issues = validate_dataset(path, deep=deep)      # not Dataset.open: a missing or broken manifest is reported as an issue
@@ -108,7 +216,7 @@ def validate(path: Path, deep: bool = typer.Option(False, help="Also decode ever
 
 
 @_command()
-def build(path: Path, include_rejected: bool = typer.Option(False, help="Also put rejected annotations in the release."),
+def build(path: DatasetPath, include_rejected: bool = typer.Option(False, help="Also put rejected annotations in the release."),
           copy: bool = typer.Option(False, "--copy", help="Also copy the release's videos into the release folder (compiled/<id>/videos/), verified, so the folder can be shared on its own."),
           root: list[Path] = typer.Option([], help="Folder(s) to search for the videos by file name (with --copy)."),
           json_out: bool = JSON_OPT):
@@ -129,7 +237,7 @@ def build(path: Path, include_rejected: bool = typer.Option(False, help="Also pu
 
 
 @_command("add-video")
-def add_video(path: Path, video_file: Path,
+def add_video(path: DatasetPath, video_file: Path,
               video_id: Optional[str] = typer.Option(None, help="Id to register it under. Default: the file name without extension."),
               no_hash: bool = typer.Option(False, "--no-hash", help="Skip hashing the file (faster, weaker identity)."),
               no_index: bool = typer.Option(False, "--no-index", help="Skip the frame index (timestamps and keyframes; see `vidlabel index`)."),
@@ -174,7 +282,7 @@ def _report_stored(r: dict) -> None:
 
 
 @_command()
-def collect(path: Path, video_ids: list[str] = typer.Argument(None, help="Videos to bring in. Default: all."),
+def collect(path: DatasetPath, video_ids: list[str] = typer.Argument(None, help="Videos to bring in. Default: all."),
             copy: bool = typer.Option(False, "--copy", help="Copy the files into the dataset folder (media/<id>/); the originals stay."),
             move: bool = typer.Option(False, "--move", help="Move the files into the dataset folder (media/<id>/); each original is removed after a verified copy."),
             root: list[Path] = typer.Option([], help="Folder(s) to search for the videos by file name.")):
@@ -198,7 +306,7 @@ def collect(path: Path, video_ids: list[str] = typer.Argument(None, help="Videos
 
 
 @_command("index")
-def index_cmd(path: Path, video_ids: list[str] = typer.Argument(None, help="Videos to index. Default: all that have no index yet."),
+def index_cmd(path: DatasetPath, video_ids: list[str] = typer.Argument(None, help="Videos to index. Default: all that have no index yet."),
               video_path: Optional[Path] = typer.Option(None, help="Video file, if the recorded path is stale (one video only)."),
               root: list[Path] = typer.Option([], help="Folder(s) to search for the videos by file name."),
               force: bool = typer.Option(False, help="Rebuild indexes that already exist."),
@@ -243,7 +351,7 @@ def _ints(text: str, n: int, what: str) -> list[int]:
 
 
 @_command("derive-view")
-def derive_view(path: Path, video_id: str, view_id: str,
+def derive_view(path: DatasetPath, video_id: str, view_id: str,
                 label: list[str] = typer.Option([], help="Only these labels (repeat for several)."),
                 origin: list[str] = typer.Option([], help="Only rows with these origins (repeat for several).")):
     """Copy the whole-frame rows that lie inside a view (frames, region, labels) into that view. Safe to run again."""
@@ -254,7 +362,7 @@ def derive_view(path: Path, video_id: str, view_id: str,
 
 
 @_command()
-def tracks(path: Path, video_id: str, view: Optional[str] = typer.Option(None, help="Tracks made in this view (default: whole-frame rows)."),
+def tracks(path: DatasetPath, video_id: str, view: Optional[str] = typer.Option(None, help="Tracks made in this view (default: whole-frame rows)."),
            json_out: bool = JSON_OPT):
     """List the tracks of a video: label, frames, how many rows, mean confidence and review status of each."""
     rows = Dataset.open(path).tracks(video_id, view_id=view)
@@ -270,7 +378,7 @@ def tracks(path: Path, video_id: str, view: Optional[str] = typer.Option(None, h
 
 
 @_command()
-def review(path: Path, video_id: str, track: list[int] = typer.Option(..., help="Track id to change (repeat for several)."),
+def review(path: DatasetPath, video_id: str, track: list[int] = typer.Option(..., help="Track id to change (repeat for several)."),
            status: str = typer.Option(..., help="unreviewed, approved or rejected."),
            view: Optional[str] = typer.Option(None, help="The track was made in this view (default: whole-frame rows).")):
     """Approve or reject whole tracks at once."""
@@ -280,7 +388,7 @@ def review(path: Path, video_id: str, track: list[int] = typer.Option(..., help=
 
 
 @_command("add-labels")
-def add_labels(path: Path, labels: list[str]):
+def add_labels(path: DatasetPath, labels: list[str]):
     """Add labels to the shared vocabulary."""
     names = [n.strip() for item in labels for n in item.split(",") if n.strip()]      # 'a b' and 'a,b' both work
     if not names:
@@ -290,7 +398,7 @@ def add_labels(path: Path, labels: list[str]):
 
 
 @_command("add-view")
-def add_view(path: Path, view_id: str, video_id: str,
+def add_view(path: DatasetPath, view_id: str, video_id: str,
              region: Optional[str] = typer.Option(None, help="x,y,width,height in displayed pixels"),
              frames: list[str] = typer.Option([], help="first,last frame (inclusive); repeat for several time windows"),
              output_size: Optional[str] = typer.Option(None, help="width,height the crop is resized to, if resized"),
@@ -320,7 +428,7 @@ def _resolve_video(ds: Dataset, video_id: str, video_path: Optional[Path], roots
 
 
 @_command()
-def preview(path: Path, video_id: str, out: Path = typer.Option(Path("preview_out"), help="Output folder."),
+def preview(path: DatasetPath, video_id: str, out: Path = typer.Option(Path("preview_out"), help="Output folder."),
             frames: Optional[str] = typer.Option(None, help="e.g. '0-100,250'. Default: a spread of annotated frames."),
             every: int = typer.Option(1, help="With --frames, keep every Nth frame."),
             view: Optional[str] = typer.Option(None, help="Show this view's crop and only its annotations."),
@@ -383,7 +491,7 @@ def reencode_command(meta, name: str = "input.mp4") -> str:
 
 
 @_command("check-video")
-def check_video_cmd(path: Path, video_id: str, video_path: Optional[Path] = typer.Option(None, help="Video file, if the recorded path is stale."),
+def check_video_cmd(path: DatasetPath, video_id: str, video_path: Optional[Path] = typer.Option(None, help="Video file, if the recorded path is stale."),
                     root: list[Path] = typer.Option([], help="Folder(s) to search for the video by file name."),
                     hash: bool = typer.Option(False, help="Also verify the content hash (reads the whole file)."),
                     seek: bool = typer.Option(False, help="Also test that random-access seeking returns exactly the "
@@ -453,7 +561,7 @@ def check_video_cmd(path: Path, video_id: str, video_path: Optional[Path] = type
 
 
 @_command("cache")
-def cache_cmd(path: Path, out: Path,
+def cache_cmd(path: DatasetPath, out: Path,
               release: str = typer.Option("latest", help="Release to take the frames from: 'latest', a release id, or 'none' for the live annotations."),
               view: Optional[str] = typer.Option(None, help="Only the frames this view samples."),
               frames: str = typer.Option("annotated", help="'annotated' (frames with annotations) or 'all'."),
@@ -479,7 +587,7 @@ def cache_cmd(path: Path, out: Path,
 
 
 @_command()
-def query(path: Path, video_id: str,
+def query(path: DatasetPath, video_id: str,
           kind: Optional[str] = typer.Option(None, help="box, mask or marker."), label: Optional[str] = typer.Option(None, help="Only this label."),
           status: Optional[str] = typer.Option(None, help="unreviewed, approved or rejected."), origin: Optional[str] = typer.Option(None, help="human, model, imported, ..."),
           track: Optional[int] = typer.Option(None, help="Only this track id."), frames: Optional[str] = typer.Option(None, help="A frame range such as 100-200."),
@@ -514,7 +622,7 @@ def query(path: Path, video_id: str,
 
 
 @_command()
-def mcp(path: Path = typer.Argument(..., help="The dataset folder."),
+def mcp(path: DatasetPath,
         name: str = typer.Option("agent", help="Who the agent is; its proposals are made by 'agent:NAME'.")):
     """Serve the dataset to an AI agent over MCP (standard input and output). The agent can read and propose, never commit."""
     from .mcp_server import serve
@@ -523,7 +631,7 @@ def mcp(path: Path = typer.Argument(..., help="The dataset folder."),
 
 
 @_command()
-def ui(path: Path = typer.Argument(Path("."), help="The dataset folder (a folder that is not a dataset yet starts in setup mode)."),
+def ui(path: Annotated[Path, typer.Argument(parser=_dataset_arg, autocompletion=_complete_dataset, help="The dataset folder, or a name in the store (a folder that is not a dataset yet starts in setup mode).")] = Path("."),
        host: str = typer.Option("127.0.0.1", help="Address to listen on. The default is this computer only; use 0.0.0.0 to share on your network."),
        port: int = typer.Option(8765, help="Port. If it is busy the next free one is used."),
        no_browser: bool = typer.Option(False, "--no-browser", help="Do not open a browser window."),
@@ -561,7 +669,7 @@ def ui(path: Path = typer.Argument(Path("."), help="The dataset folder (a folder
     uvicorn.run(application, host=host, port=port, log_level="warning")
 
 
-@_command()
+@_command(dataset=False)
 def schema(out: Optional[Path] = typer.Option(None, help="Write the JSON Schema to this file instead of printing it.")):
     """Print (or write) the JSON Schema of the spec."""
     from vidlabel_spec import json_schema, write_json_schema

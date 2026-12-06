@@ -32,6 +32,7 @@ from starlette.staticfiles import StaticFiles
 
 from .. import __version__
 from .. import masks as _masks
+from .. import store
 from ..dataset import Dataset
 from ..validate import ValidationError
 from . import draft as D
@@ -249,16 +250,80 @@ def _draft(state: UIState, ctx: Ctx) -> D.Draft:
 @route("GET", "/api/session")
 def session(state: UIState, ctx: Ctx):
     return {"version": __version__, "path": str(state.path), "has_dataset": state.ds is not None, "local_only": state.local_only,
-            "can_browse_files": state.local_only or state.fs_roots is not None, "author": ctx.author,
+            "can_browse_files": state.local_only or state.fs_roots is not None, "author": ctx.author, "has_store": state.local_only,
             "busy": state.jobs.busy()}
+
+
+def _close_readers(state: UIState) -> None:
+    with state.readers_lock:
+        for reader, lock in state.readers.values():
+            with lock:
+                reader.close()
+        state.readers.clear()
+
+
+def _need_local_store(state: UIState) -> None:
+    """The store is in the home folder of whoever runs the server, so only a server listening on this computer only offers it."""
+    if not state.local_only:
+        raise PermissionError("the dataset store is not available on a server shared over the network")
+
+
+def _switch_to(state: UIState, folder: Path) -> None:
+    if state.jobs.busy():
+        raise Conflict409("a job is still running; wait for it to finish before opening another dataset")
+    ds = Dataset.open(folder)
+    _close_readers(state)
+    state.frame_cache.clear()
+    state.frame_cache_bytes = 0
+    state.video_roots = []
+    state.ds, state.path = ds, folder
 
 
 @route("POST", "/api/init", covers=("init", "Dataset.create"), write=True)
 def init_dataset(state: UIState, ctx: Ctx):
+    name = ctx.get("name")
+    if name:
+        _need_local_store(state)
+        state.ds = store.create(str(name))
+        state.path = state.ds.path
+        return {"path": str(state.path), "name": str(name)}
     folder = _fs_check(state, Path(ctx.need("path")))
     state.ds = Dataset.create(folder, exist_ok=False)
     state.path = folder
     return {"path": str(folder)}
+
+
+@route("GET", "/api/datasets", covers=("datasets",))
+def list_datasets(state: UIState, ctx: Ctx):
+    _need_local_store(state)
+    here = state.path.resolve() if state.ds is not None else None
+    rows = store.listing()
+    for r in rows:
+        r["open"] = here is not None and Path(r["path"]).resolve() == here
+    return {"store": str(store.store_dir()), "active": store.active_ref(), "active_from": store.active_source(), "datasets": rows}
+
+
+@route("POST", "/api/datasets/open", write=True)
+def open_dataset(state: UIState, ctx: Ctx):
+    """Switch the page to another dataset in the store."""
+    _need_local_store(state)
+    name = str(ctx.need("name"))
+    if not store.has(name):
+        raise KeyError(f"no dataset named {name!r} in the store")
+    _switch_to(state, store.path_for(name))
+    return {"path": str(state.path)}
+
+
+@route("POST", "/api/datasets/activate", covers=("activate", "deactivate"), write=True)
+def activate_dataset(state: UIState, ctx: Ctx):
+    """Make a dataset in the store the one commands use when none is named, or (name null) stop using one."""
+    _need_local_store(state)
+    name = ctx.get("name")
+    if name:
+        store.set_active(str(name))
+    else:
+        store.clear_active()
+    return {"active": store.active_ref()}
 
 
 @route("GET", "/api/dataset", covers=("info", "Dataset.stats", "Dataset.manifest", "Dataset.vocab", "Dataset.video_ids", "Dataset.view_ids",
@@ -345,11 +410,7 @@ def get_roots(state: UIState, ctx: Ctx):
 def set_roots(state: UIState, ctx: Ctx):
     """Folders to search for videos that are not where the dataset recorded them. Kept for this session only."""
     state.video_roots = [_fs_check(state, Path(r)) for r in ctx.get("roots", [])]
-    with state.readers_lock:
-        for reader, lock in state.readers.values():
-            with lock:
-                reader.close()
-        state.readers.clear()
+    _close_readers(state)
     return {"roots": [str(r) for r in state.video_roots]}
 
 

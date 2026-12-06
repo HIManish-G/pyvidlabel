@@ -52,7 +52,7 @@ is unaffected, but drafts and history are lost.
 | page | what it does |
 |---|---|
 | Overview | headline counts and **the score**: every video as a band on one ruler, coloured by review status (click a band to open the video at that frame); counts by status, kind, origin and label |
-| Videos | add a video (a path or the file picker; optionally fingerprint it and read its keyframes), see each video's size, frame rate, whether its file is found and whether it has a frame index and fingerprint, **Check** it against the file, **Index** it, tell the server which folders to search for moved files, copy or move the files into the dataset ([storage](storage.md)), and build the optional frame cache |
+| Videos | add a video (a path or the file picker; optionally fingerprint it and read its keyframes), see each video's size, frame rate, whether its file is found and whether it has a frame index and fingerprint, **Check** it against the file, **Index** it, tell the server which folders to search for moved files, copy or move the files into the dataset ([storage](storage.md)), open and create datasets in the [store](store.md), and build the optional frame cache |
 | Labels | the label list with usage counts; add labels (several at once, separated by commas) |
 | Views | the views of the dataset; create one by dragging a region on the first frame or typing numbers, with an optional resize, time windows and allowed labels; **Copy labels in** previews, then copies whole-frame rows into a view |
 | Viewer (click a video) | frame-accurate frames read by the library, boxes and masks drawn over them, a timeline of annotation density and markers, a list of what is on the frame with Approve, Reject and Delete, and the drawing tools (below) |

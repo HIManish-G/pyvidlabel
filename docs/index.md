@@ -76,6 +76,7 @@ print(release.release_id, release.n_rows)
 | fix a validation error | [Validation](validation.md) |
 | pin the data a training run used | [Releases](releases.md) |
 | keep the video files inside the dataset, or in a release | [Storing videos](storage.md) |
+| keep named datasets in one place and switch between them | [The dataset store](store.md) |
 | see how the pieces fit, speed numbers, safety, and what is unverified | [Architecture](architecture.md), [Performance](performance.md), [Security](security.md), [Limitations](limitations.md), [Compatibility](compatibility.md) |
 | look up a term | [Glossary](glossary.md) |
 | change vidlabel | [Development](development.md), [Changelog](changelog.md) |

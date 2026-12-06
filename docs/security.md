@@ -29,6 +29,10 @@ A mask blob carries the frame size in its header, and decoding allocates that mu
 with the video size **without decoding**, so run it first on a dataset you did not make (`mask_frame_size` reports a mismatch). Then
 decode. A corrupt payload is an error (`mask_undecodable` with `--deep`), not a crash.
 
+## The dataset store
+
+The store is in the home folder of the person who runs vidlabel. A web interface that listens on this computer only can list, open and create stored datasets; one shared over the network refuses these requests, so a visitor cannot move the page to another dataset. When a command uses the active dataset because none was named, it prints which one on the error stream; name the dataset explicitly in scripts.
+
 ## Video files
 
 `--move` deletes the original file once the stored copy has been verified; use `--copy` if you want to keep it. See [storage](storage.md).
