@@ -845,6 +845,22 @@ def test_storing_videos_in_the_dataset_from_the_pages(page, tmp_path):
     assert not pg.errors
 
 
+def _settle(pg, base, route):
+    """Wait until the page has finished switching datasets (the switch ends in a reload), then load `route` from scratch."""
+    pg.wait_for_function("() => document.readyState === 'complete' && location.hash === '#/overview' && !!document.querySelector('#nav a.on')")
+    pg.wait_for_timeout(300)                                          # let a reload that is already queued happen first
+    pg.goto(f"{base}/#/{route}")
+    pg.reload()
+    pg.wait_for_load_state("load")
+
+
+def _see(pg, selector):
+    try:
+        pg.wait_for_selector(selector, timeout=15000)
+    except Exception as e:
+        raise AssertionError(f"{selector!r} not found; the page shows: {pg.inner_text('body')[:600]!r}") from e
+
+
 def test_dataset_store_pages(tmp_path, monkeypatch):
     """A folder that is not a dataset offers the store; datasets are created, opened and made the default from the pages."""
     monkeypatch.setenv("VIDLABEL_HOME", str(tmp_path / "vlhome"))
@@ -874,20 +890,18 @@ def test_dataset_store_pages(tmp_path, monkeypatch):
             pg.evaluate("localStorage.setItem('vl_author','ana')")
             pg.goto(f"{base}/#/overview")
             pg.reload()
-            pg.wait_for_selector("text=Or use the dataset store")
+            _see(pg, "text=Or use the dataset store")
             pg.click("tr:has-text('zoo') button:has-text('Open')")
-            pg.wait_for_function("() => document.querySelector('#nav a.on') && document.querySelector('#nav a.on').textContent.includes('Overview')")
-            pg.wait_for_selector("#nav a:has-text('Datasets')")             # the navigation now has the Datasets page
-            pg.goto(f"{base}/#/datasets")
-            pg.wait_for_selector("tr:has-text('zoo') span.tag:text-is('open')")
+            _settle(pg, base, "datasets")                                   # the navigation now has the Datasets page
+            _see(pg, "#nav a:has-text('Datasets')")
+            _see(pg, "tr:has-text('zoo') span.tag:text-is('open')")
             pg.fill("input[aria-label='Name for the new dataset']", "street")
             pg.click("button:has-text('Create in the store')")
-            pg.wait_for_function("() => document.querySelector('#nav a.on') && document.querySelector('#nav a.on').textContent.includes('Overview')")
-            pg.goto(f"{base}/#/datasets")
-            pg.wait_for_selector("tr:has-text('street') span.tag:text-is('open')")
+            _settle(pg, base, "datasets")
+            _see(pg, "tr:has-text('street') span.tag:text-is('open')")
             assert (tmp_path / "vlhome" / "datasets" / "street" / "manifest.json").exists()
             pg.click("tr:has-text('zoo') button:has-text('Use as default')")
-            pg.wait_for_selector("tr:has-text('zoo') span.tag:text-is('default')")
+            _see(pg, "tr:has-text('zoo') span.tag:text-is('default')")
             assert (tmp_path / "vlhome" / "active").read_text().strip() == "zoo"
             assert not errors
             b.close()
